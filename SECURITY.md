@@ -78,5 +78,5 @@ Run `npm test` to check all of the above.
 ## Things to know
 
 - **The QR code contains only a random 10-character ID**, not the person's name or email.
-- **Backups**: `data/participants.json` contains personal data. Store copies somewhere private and delete them when no longer needed.
+- **Backups**: `data/checkin.db` contains personal data. Store copies somewhere private and delete them when no longer needed.
 - **Fonts** are loaded from Google Fonts. If the laptop is offline, the app falls back to system fonts. Nothing else is loaded from the internet.

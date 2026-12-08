@@ -358,6 +358,11 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 /* Attendance history window */
 .hist-dialog { width: min(480px, calc(100vw - 32px)); }
 .hist-dialog h3 { padding-right: 36px; }
+.hist-fields { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.hist-fields summary { cursor: pointer; font-weight: 500; font-size: 14px; }
+.hist-fields dl { display: grid; grid-template-columns: minmax(90px, 38%) 1fr; gap: 6px 12px; margin: 10px 0 2px; max-height: 240px; overflow: auto; font-size: 13.5px; }
+.hist-fields dt { color: var(--muted); overflow-wrap: anywhere; }
+.hist-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .hist-body { margin-top: 16px; max-height: min(60vh, 520px); overflow: auto; display: grid; gap: 14px; }
 .hist-day-title { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 14px; margin-bottom: 6px; }
 .hist-day-title .muted { margin-left: auto; font-weight: 400; font-size: 12.5px; }
@@ -420,7 +425,7 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 .btn-again .ico { color: #6c63d9; width: 16px; height: 16px; stroke-width: 2; }
 .import-next .spacer { flex: 1; }
 .import-file b { color: var(--text); font-weight: 500; }
-.import-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.import-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 .ist { background: var(--soft); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; }
 .ist b { font-family: var(--mono); font-size: 26px; font-weight: 500; }
 .ist span { font-size: 12.5px; color: var(--muted); }
@@ -605,6 +610,7 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 .qr-dialog { width: min(360px, calc(100vw - 32px)); text-align: center; }
 .qr-dialog form { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .qr-dialog img { width: 260px; height: 260px; border-radius: 16px; border: 1px solid var(--line); margin: 8px 0 10px; image-rendering: pixelated; }
+.qr-dialog img.qr-card { width: 300px; height: auto; aspect-ratio: 827 / 1181; border: 0; border-radius: 12px; image-rendering: auto; }
 .qr-name { font-size: 18px; font-weight: 500; }
 .qr-dialog .btn { margin-top: 14px; }
 .dialog-x { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--soft); cursor: pointer; font-size: 18px; line-height: 1; }

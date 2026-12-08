@@ -368,7 +368,7 @@
 <dialog id="qr-dialog" class="dialog qr-dialog">
   <form method="dialog">
     <button class="dialog-x" value="close" aria-label="Close">×</button>
-    <img id="qr-img" alt="QR code" width="260" height="260">
+    <img id="qr-img" class="qr-card" alt="Event card with QR code" width="300" height="429">
     <div class="qr-name" id="qr-name"></div>
     <div class="muted small" id="qr-meta"></div>
     <a class="btn btn-light" id="qr-download" download>Download PNG</a>
@@ -381,6 +381,7 @@
     <button class="dialog-x" value="close" aria-label="Close">×</button>
     <h3 id="hist-name"></h3>
     <div class="muted small" id="hist-meta"></div>
+    <details id="hist-fields" class="hist-fields hidden" open></details>
     <div id="hist-body" class="hist-body"></div>
     <div class="actions right">
       <button type="button" class="btn" id="hist-add">Check in now</button>

@@ -16,6 +16,7 @@ require('dotenv').config({ path: ENV_FILE, quiet: true });
 const express = require('express');
 const store = require('./lib/store');
 const mailer = require('./lib/mailer');
+const { badgePng } = require('./lib/badge');
 const security = require('./lib/security');
 const { audit } = require('./lib/audit');
 const auth = require('./lib/auth');
@@ -211,20 +212,35 @@ app.post('/api/participants/import', (req, res) => {
   }
 
   let added = 0;
+  let updated = 0;
   const skipped = [...parsed.errors];
+  const seen = new Set();
   parsed.rows.forEach((row) => {
-    // Same email already in the list (from a previous import or earlier in this file)? Skip it.
-    if (store.findByEmail(row.email)) {
-      skipped.push({ row: null, reason: `Duplicate email ${row.email}` });
+    const key = row.email.toLowerCase();
+    // The same email twice in this file? Keep the first row only.
+    if (seen.has(key)) {
+      skipped.push({ row: null, reason: `Duplicate email ${row.email} in this file` });
+      return;
+    }
+    seen.add(key);
+    // Already in the list? Don't add them twice, but take this file's columns
+    // (their name, email, QR code and check-ins stay the same).
+    const existing = store.findByEmail(row.email);
+    if (existing) {
+      const merged = { ...(existing.extra || {}), ...row.extra };
+      if (JSON.stringify(merged) !== JSON.stringify(existing.extra || {})) {
+        existing.extra = merged;
+        updated++;
+      }
       return;
     }
     store.add(row);
     added++;
   });
   store.save();
-  audit(req, 'import_csv', { added, skipped: skipped.length });
+  audit(req, 'import_csv', { added, updated, skipped: skipped.length });
 
-  res.json({ added, skipped, total: store.all().length });
+  res.json({ added, updated, skipped, total: store.all().length });
 });
 
 // Add one person by hand (e.g. a walk-in at the door).
@@ -265,6 +281,13 @@ app.get('/api/participants/:id/qr.png', wrap(async (req, res) => {
   const p = store.findById(req.params.id);
   if (!p) return fail(res, 404, 'Participant not found.');
   res.type('png').send(await mailer.qrPng(p));
+}));
+
+// The event card (name + QR on the event design), as emailed.
+app.get('/api/participants/:id/card.png', wrap(async (req, res) => {
+  const p = store.findById(req.params.id);
+  if (!p) return fail(res, 404, 'Participant not found.');
+  res.type('png').send(await badgePng(p));
 }));
 
 // ---------------- Function 2: Check-in ----------------
@@ -525,7 +548,7 @@ function start() {
   server.listen(PORT, HOST, () => {
     const shown = HOST === '127.0.0.1' || HOST === '0.0.0.0' ? 'localhost' : HOST;
     console.log(`\n  Event check-in is running →  ${proto}://${shown}:${PORT}\n`);
-    console.log(`  Data file: ${store.DATA_FILE}`);
+    console.log(`  Database: ${store.DB_FILE}`);
     if (!accountExists()) console.log(`  Login: no account yet. Open ${proto}://localhost:${PORT} on this laptop to create one.`);
     if (!mailer.isConfigured()) {
       console.log(`  Email: not set up (missing ${mailer.missingSettings().join(', ')} in .env). Everything else works.`);

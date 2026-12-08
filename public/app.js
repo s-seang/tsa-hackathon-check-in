@@ -410,7 +410,8 @@ function renderParticipants() {
   const list = participants.filter((p) => {
     if (pFilter === 'in' && !p.checked_in) return false;
     if (pFilter === 'out' && p.checked_in) return false;
-    return !q || p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || teamOf(p).toLowerCase().includes(q);
+    return !q || p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) ||
+      Object.values(p.extra || {}).some((v) => String(v).toLowerCase().includes(q)); // any CSV column
   });
 
   // "By day" view: one section per day, with a numbered list of who checked in.
@@ -543,6 +544,14 @@ function renderHistory(id) {
   $('#hist-meta').textContent = p.checkins.length
     ? `${plural(p.checkins.length, 'check-in')} over ${plural(p.days_attended, 'day')} · ID ${p.id}`
     : `No check-ins yet · ID ${p.id}`;
+  // Every column from their CSV row.
+  const fields = Object.entries(p.extra || {}).filter(([, v]) => String(v).trim());
+  $('#hist-fields').classList.toggle('hidden', !fields.length);
+  $('#hist-fields').innerHTML = fields.length
+    ? `<summary>Details from CSV · ${fields.length}</summary><dl>${fields
+        .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+        .join('')}</dl>`
+    : '';
   const byDay = new Map();
   [...p.checkins].sort().forEach((at) => {
     const k = localDayKey(at);
@@ -600,12 +609,12 @@ async function deleteOne(id) {
 function openQr(id) {
   const p = participants.find((x) => x.id === id);
   if (!p) return;
-  const url = `/api/participants/${encodeURIComponent(p.id)}/qr.png`;
+  const url = `/api/participants/${encodeURIComponent(p.id)}/card.png`; // the event card, as emailed
   $('#qr-img').src = url;
   $('#qr-name').textContent = p.name;
   $('#qr-meta').textContent = `${p.email} · ID ${p.id}`;
   $('#qr-download').href = url;
-  $('#qr-download').setAttribute('download', `qr-${p.name.replace(/[^\w-]+/g, '-')}.png`);
+  $('#qr-download').setAttribute('download', `event-card-${p.name.replace(/[^\w-]+/g, '-')}.png`);
   $('#qr-dialog').showModal();
 }
 // Click outside a dialog's box to close it.
@@ -671,6 +680,7 @@ async function importFile(file) {
       </div>
       <div class="import-stats">
         <div class="ist ist-green"><b>${r.added}</b><span>Added</span></div>
+        <div class="ist"><b>${r.updated || 0}</b><span title="Already in the list: their other columns were updated">Updated</span></div>
         <div class="ist ${r.skipped.length ? 'ist-amber' : ''}"><b>${r.skipped.length}</b><span>Skipped</span></div>
         <div class="ist"><b>${r.total}</b><span>Total in list</span></div>
       </div>
@@ -843,8 +853,8 @@ for (const kind of ['cc', 'bcc']) {
 const HAS_QR = /\{\{\s*qr\s*\}\}/i;
 function updateQrHint() {
   $('#qr-hint').textContent = HAS_QR.test($('#em-body').value)
-    ? '✓ QR code goes where {{qr}} is'
-    : 'No {{qr}} yet: the QR code won’t show in the message (only attached as a PNG)';
+    ? '✓ Event card with QR code goes where {{qr}} is'
+    : 'No {{qr}} yet: the event card won’t show in the message (only attached as a PNG)';
 }
 
 // Placeholder buttons insert {{name}} etc. where the cursor is.

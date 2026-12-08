@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkin-test-'));
-process.env.DATA_FILE = path.join(tmpDir, 'participants.json');
+process.env.DB_FILE = path.join(tmpDir, 'checkin.db');
 process.env.ENV_FILE = path.join(tmpDir, '.env'); // never touch the real .env
 process.env.SEND_DELAY_MS = '0';
 // Make sure tests never send real email. (Empty strings, so a real .env can't fill them in.)
@@ -135,7 +135,7 @@ test('export of all participants downloads as CSV', async () => {
   const text = await res.text();
   const lines = text.trim().split('\r\n');
   assert.equal(lines.length, 4); // header + 3 people
-  assert.match(lines[0], /^﻿?Name,Email,Check-ins,From team/);
+  assert.match(lines[0], /^﻿?Name,Email,Organization,Check-ins,From team/);
   assert.ok(text.includes(',TSA'), 'organization is used as the team');
   assert.ok(text.includes('"Chan, Sophea"'), 'commas inside names must be quoted');
   assert.ok(text.includes('សុខ ដារ៉ា'), 'Khmer names must survive');
@@ -147,7 +147,7 @@ test('present participants export only includes people who checked in', async ()
   assert.match(res.headers.get('content-disposition'), /participants-present-.*\.csv/);
   const lines = (await res.text()).trim().split('\r\n');
   assert.equal(lines.length, 2); // header + 1 person
-  assert.match(lines[0], /^﻿?Name,Email,Check-ins,From team,"\w{3}, \w{3} \d+, \d{4}"/);
+  assert.match(lines[0], /^﻿?Name,Email,Organization,Check-ins,From team,"\w{3}, \w{3} \d+, \d{4}"/);
   assert.match(lines[1], /,1,[^,]*,\d{1,2}:\d{2} (AM|PM)/);
 });
 
@@ -370,7 +370,7 @@ test('{{qr}} puts the QR code where it is typed; without it there is no QR image
   assert.ok(middle.html.indexOf('Top text') < middle.html.indexOf('<img'));
   assert.ok(middle.html.indexOf('<img') < middle.html.indexOf('Bottom text'));
   assert.ok(!middle.html.includes('{{qr}}'));
-  assert.match(middle.text, /Top text\n\[Your QR code is attached/);
+  assert.match(middle.text, /Top text\n\[Your event card with QR code is attached/);
   const none = await mailer.buildEmail(p, 'Hi', 'Only text');
   assert.ok(!none.html.includes('<img'));
   assert.equal(none.attachments.length, 2, 'QR is still attached as a file');
@@ -461,4 +461,88 @@ test('login: changing the password logs out old sessions', async () => {
   const old = await fetch(base + '/api/participants', { anonymous: true, headers: { Cookie: oldCookie } });
   assert.equal(old.status, 401, 'the old session no longer works');
   assert.equal((await get('/api/participants')).status, 200, 'the new session works');
+});
+
+// ---------------- Database ----------------
+
+test('database: participants and check-ins are still there after a restart', async () => {
+  const store = require('../lib/store');
+  const add = await post('/api/participants', { name: 'Db Person', email: 'db.person@example.com' });
+  assert.equal(add.status, 201);
+  const { id } = await add.json();
+  assert.equal((await post('/api/checkin', { code: id })).status, 200);
+
+  store.load(); // read everything back from the database file
+  const p = store.findById(id);
+  assert.ok(p, 'the participant was saved to the database');
+  assert.equal(p.email, 'db.person@example.com');
+  assert.equal(p.checkins.length, 1, 'the check-in was saved');
+
+  assert.equal((await fetch(base + `/api/participants/${id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 200);
+  store.load();
+  assert.equal(store.findById(id), null, 'a deleted participant is gone from the database');
+});
+
+test('database: an old participants.json is copied in once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkin-migrate-'));
+  const old = [{ id: 'ABCDEF0123', name: 'Old One', email: 'old@example.com', checked_in: true, checked_in_at: '2026-11-08T09:00:00.000Z', qr_sent: true, created_at: '2026-11-01T00:00:00.000Z' }];
+  fs.writeFileSync(path.join(dir, 'participants.json'), JSON.stringify(old));
+  const { execFileSync } = require('child_process');
+  const out = execFileSync(process.execPath, ['-e', `
+    const s = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'store.js'))});
+    s.load(); s.load();
+    const p = s.findById('ABCDEF0123');
+    console.log(JSON.stringify({ n: s.all().length, checkins: p.checkins, sent: p.qr_sent }));
+  `], { env: { ...process.env, DB_FILE: path.join(dir, 'checkin.db') } }).toString();
+  const r = JSON.parse(out.trim().split('\n').pop());
+  assert.deepEqual(r, { n: 1, checkins: ['2026-11-08T09:00:00.000Z'], sent: true });
+  assert.ok(fs.existsSync(path.join(dir, 'participants.migrated.json')), 'the old file is kept, renamed');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------- Event card ----------------
+
+test('event card: name in "First LAST" style, served as a PNG, and used in the email', async () => {
+  const { badgeName } = require('../lib/badge');
+  assert.equal(badgeName('Sok Dara'), 'Sok DARA');
+  assert.equal(badgeName('  Chhunly '), 'Chhunly');
+  assert.equal(badgeName('Mary Ann Lee'), 'Mary Ann LEE');
+
+  const add = await post('/api/participants', { name: 'Card Person', email: 'card.person@example.com' });
+  const { id } = await add.json();
+  const res = await get(`/api/participants/${id}/card.png`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  const meta = await require('sharp')(Buffer.from(await res.arrayBuffer())).metadata();
+  assert.deepEqual([meta.width, meta.height], [827, 1181], 'same size as the design');
+
+  const mailer = require('../lib/mailer');
+  const email = await mailer.buildEmail({ id, name: 'Card Person', email: 'card.person@example.com' }, 'Hi', 'Hello\n{{qr}}\nBye');
+  assert.match(email.html, /cid:card-/);
+  assert.equal(email.attachments[0].filename, 'event-card.png');
+});
+
+// ---------------- Import keeps every column ----------------
+
+test('import keeps every CSV column, and a second import updates people already in the list', async () => {
+  const csv1 = 'First Name,Last Name,Email,Team Name,Phone,T-shirt\nAll,Cols,all.cols@example.com,Rocket,012 345 678,M\n';
+  const r1 = await (await post('/api/participants/import', { csv: csv1 })).json();
+  assert.equal(r1.added, 1);
+  let p = (await (await get('/api/participants')).json()).find((x) => x.email === 'all.cols@example.com');
+  assert.equal(p.name, 'All Cols');
+  assert.deepEqual(p.extra, { 'First Name': 'All', 'Last Name': 'Cols', 'Team Name': 'Rocket', Phone: '012 345 678', 'T-shirt': 'M' });
+
+  // Same person again, with a new column and a changed value: updated, not added or skipped.
+  const csv2 = 'Name,Email,T-shirt,Dietary\nSomeone Else,ALL.COLS@example.com,L,Vegetarian\n';
+  const r2 = await (await post('/api/participants/import', { csv: csv2 })).json();
+  assert.deepEqual([r2.added, r2.updated, r2.skipped.length], [0, 1, 0]);
+  p = (await (await get('/api/participants')).json()).find((x) => x.email === 'all.cols@example.com');
+  assert.equal(p.name, 'All Cols', 'name is not changed by a re-import');
+  assert.equal(p.extra['T-shirt'], 'L');
+  assert.equal(p.extra.Dietary, 'Vegetarian');
+  assert.equal(p.extra.Phone, '012 345 678', 'columns missing from the new file are kept');
+
+  const exp = await (await get('/api/export/all.csv')).text();
+  const header = exp.replace(/^﻿/, '').split('\r\n')[0];
+  for (const col of ['First Name', 'Last Name', 'Team Name', 'Phone', 'T-shirt', 'Dietary']) assert.ok(header.includes(col), `export has ${col}`);
 });
