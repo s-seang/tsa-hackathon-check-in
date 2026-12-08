@@ -23,10 +23,17 @@ const auth = require('./lib/auth');
 const { parseParticipantsCsv, participantsToCsv, attendanceToCsv, EMAIL_RE } = require('./lib/csv');
 const { setEnvValues } = require('./lib/envfile');
 
+// Render (render.com) sets RENDER=true and RENDER_EXTERNAL_HOSTNAME automatically.
+const ON_RENDER = Boolean(process.env.RENDER);
 const PORT = Number(process.env.PORT || 3000);
 // Only this computer can open the app by default. Set HOST=0.0.0.0 to allow other devices.
-const HOST = process.env.HOST || '127.0.0.1';
-const ALLOWED_HOSTS = String(process.env.ALLOWED_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
+// On Render the app must listen on all interfaces so Render's router can reach it.
+const HOST = process.env.HOST || (ON_RENDER ? '0.0.0.0' : '127.0.0.1');
+const ALLOWED_HOSTS = [process.env.ALLOWED_HOSTS, process.env.RENDER_EXTERNAL_HOSTNAME]
+  .join(',').split(',').map((h) => h.trim()).filter(Boolean);
+// Behind a hosting proxy (Render, etc.) HTTPS ends at the proxy; trust its X-Forwarded-* headers
+// so req.protocol/req.secure are right (needed for the CSRF check and Secure cookies).
+const TRUST_PROXY = process.env.TRUST_PROXY ?? (ON_RENDER ? '1' : '');
 
 // Limits on input sizes, so nobody can overload the server with huge values.
 const LIMITS = { name: 200, email: 254, subject: 300, body: 20000, code: 100, rows: 20000 };
@@ -40,6 +47,7 @@ try {
 
 const app = express();
 app.disable('x-powered-by'); // don't advertise which server software we use
+if (TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(TRUST_PROXY) ? Number(TRUST_PROXY) : TRUST_PROXY);
 
 // ---- Protections that apply to every request ----
 app.use(security.securityHeaders);
