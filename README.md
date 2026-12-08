@@ -7,14 +7,14 @@ A small web app for running check-in at an event:
 3. **Scan** QR codes at the door with the laptop camera (or a USB scanner) to check people in.
 4. **Export** the full list, or an attendance log with every check-in by day and time, as CSV.
 
-Everything runs on your own laptop. Participant data is saved in `data/participants.json`.
+Everything runs on your own laptop. Participant data is saved in a database file, `data/checkin.db` (SQLite, built into Node.js, so there is nothing extra to install).
 Everyone must **log in**. On the first visit, the laptop running the app asks you to create the admin username and password. By default only that laptop can open the app. See **[SECURITY.md](SECURITY.md)**.
 
 ---
 
 ## How to run it
 
-You need **Node.js 18 or newer**. Check with `node -v`, or download it from https://nodejs.org.
+You need **Node.js 22.13 or newer** (for the built-in database). Check with `node -v`, or download it from https://nodejs.org.
 
 ```bash
 # 1. Install the libraries (only the first time)
@@ -62,9 +62,9 @@ Chan Sophea,sophea@example.com,MPTC
 ```
 
 - `first name` + `last name` columns also work instead of `name`.
-- Extra columns (like `organization`) are kept. They show up in the exports and can be used in emails as `{{organization}}`.
+- **Every column is kept**, whatever it is called (team, phone, days, T-shirt size…), including the separate first/last name columns. Click a person's check-ins on **Participants** to see them under **Details from CSV**. They are in the exports, search finds them, and you can use any of them in emails, like `{{Team Name}}`.
 - Rows with a missing or invalid email are skipped and listed so you can fix them.
-- A person whose email is already in the list is skipped, so importing the same file twice is safe.
+- A person whose email is already in the list is not added twice. Their columns are updated from the new file instead (shown as **Updated**). Their name, QR code and check-ins stay the same. So importing the same file twice is safe, and you can import a newer copy of your form responses to bring in new columns.
 - From Excel: **File → Save As → CSV UTF-8**.
 
 A sample file is in `public/sample-participants.csv` (also downloadable from the Import page).
@@ -98,7 +98,7 @@ You can leave the page while sending; it continues on the server. Come back to s
    Walk-ins: **Participants** → **+ Add**, then **Check in** or click the QR icon to show their code.
 
 ### After the event
-On **Participants**, click **Export** → **All participants** (one column per day with every check-in time that day) or **Present Participants** (only people who have checked in). Columns: Name, Email, Check-ins, From team, then one column per day with every check-in time. The files open in Excel and Google Sheets.
+On **Participants**, click **Export** → **All participants** (one column per day with every check-in time that day) or **Present Participants** (only people who have checked in). Columns: Name, Email, every column from your CSV, Check-ins, From team, then one column per day with every check-in time. The files open in Excel and Google Sheets.
 
 ---
 
@@ -135,10 +135,10 @@ This checks that the server starts, that the security protections work, CSV impo
 | `Port 3000 is already in use` | Another copy is running. Close it, or set `PORT=3001` in `.env`. |
 | "Gmail rejected the login" | Check `GMAIL_USER`, and make sure `GMAIL_APP_PASSWORD` is an App Password, not your normal password. |
 | Camera doesn't start | Allow camera access in the browser (click the camera icon in the address bar). The camera only works on `http://localhost`, not from another computer's IP address. |
-| I want to start over | Participants page → **Delete all participants** (asks you to type DELETE), or delete `data/participants.json` while the app is stopped. |
+| I want to start over | Participants page → **Delete all participants** (asks you to type DELETE), or delete `data/checkin.db` while the app is stopped. |
 | Another device can't connect | By default only this laptop can. See "Letting other devices connect" in SECURITY.md. |
 | Who did what? | See `data/audit.log` (imports, exports, deletes, email sends). |
-| Backup | Copy `data/participants.json` somewhere safe. |
+| Backup | Stop the app, then copy `data/checkin.db` somewhere safe. |
 
 ---
 
@@ -146,7 +146,7 @@ This checks that the server starts, that the security protections work, CSV impo
 
 ```
 server.js              the web server and all /api routes
-lib/store.js           saves/loads participants (data/participants.json)
+lib/store.js           saves/loads participants (database: data/checkin.db)
 lib/csv.js             reads the import CSV, writes the export CSVs
 lib/mailer.js          builds each email with its QR code and sends them in the background
 lib/security.js        rate limit, CSRF/host checks, security headers
@@ -157,3 +157,4 @@ public/app.js          what the buttons do (scanner, import, email preview, …)
 test/app.test.js       automated tests (npm test)
 ```
 # hackathon-check-in-scanner
+# tsa-hackathon-check-in
