@@ -27,6 +27,8 @@ const { setEnvValues } = require('./lib/envfile');
 const ON_RENDER = Boolean(process.env.RENDER);
 // Render's clock is UTC. Use the event's time zone for "today" and the times in exports.
 if (ON_RENDER && !process.env.TZ) process.env.TZ = 'Asia/Phnom_Penh';
+// A backup file to start from when the list is empty (a "Secret File" on Render).
+const SEED_FILE = process.env.SEED_FILE || (ON_RENDER ? '/etc/secrets/checkin-backup.json' : '');
 const PORT = Number(process.env.PORT || 3000);
 // Only this computer can open the app by default. Set HOST=0.0.0.0 to allow other devices.
 // On Render the app must listen on all interfaces so Render's router can reach it.
@@ -43,6 +45,13 @@ const LIMITS = { name: 200, email: 254, subject: 300, body: 20000, code: 100, ro
 try {
   store.load();
   mailer.restoreJob(store.lastSend());
+  // A problem with the seed file must not stop the app; it then just starts with an empty list.
+  try {
+    const seeded = store.seedIfEmpty(SEED_FILE);
+    if (seeded) console.log(`  Loaded ${seeded.participants} participants from ${SEED_FILE}`);
+  } catch (err) {
+    console.error(`  Could not load participants from ${SEED_FILE}: ${err.message}`);
+  }
 } catch (err) {
   console.error(`\n  Cannot start: ${err.message}\n`);
   process.exit(1);
@@ -508,6 +517,16 @@ function recipients(onlyUnsent, exclude = new Set()) {
   return store.all().filter((p) => !(onlyUnsent === true && p.qr_sent) && !exclude.has(p.id));
 }
 
+/**
+ * Who this request is for. With `onlyId` it is that one person, even if they already got their QR code.
+ * An empty or unknown onlyId means nobody, never everyone.
+ */
+function recipientsFor(body, draft) {
+  if (body.onlyId === undefined) return recipients(body.onlyUnsent, draft.exclude);
+  const p = store.findById(body.onlyId);
+  return p ? [p] : [];
+}
+
 /** The subject and text for one person (their own edited version, or the main one). */
 const textFor = (draft, p) => draft.overrides[p.id] || draft;
 
@@ -526,7 +545,7 @@ function checkDraft(body) {
 app.post('/api/email/preview', wrap(async (req, res) => {
   const draft = readDraft(req.body);
   if (draft.error) return fail(res, 400, draft.error);
-  const list = recipients(req.body.onlyUnsent, draft.exclude);
+  const list = recipientsFor(req.body, draft);
   if (list.length === 0) {
     return fail(res, 400, draft.exclude.size ? 'Everyone was removed from this send.' : req.body.onlyUnsent ? 'Everyone has already received their QR code.' : 'No participants yet. Import a CSV first.');
   }
@@ -552,7 +571,7 @@ app.post('/api/email/test', wrap(async (req, res) => {
   if (!mailer.isConfigured()) return fail(res, 400, 'Connect Gmail first.');
   const draft = readDraft(req.body);
   if (draft.error) return fail(res, 400, draft.error);
-  const list = recipients(req.body.onlyUnsent, draft.exclude);
+  const list = recipientsFor(req.body, draft);
   const p = list[Math.min(Math.max(Number(req.body.index) || 0, 0), list.length - 1)];
   if (!p) return fail(res, 400, 'No participants to use for the test. Import a CSV first.');
   try {
@@ -573,11 +592,11 @@ app.post('/api/email/send', (req, res) => {
   const draft = readDraft(req.body);
   if (draft.error) return fail(res, 400, draft.error);
   if (mailer.job.running) return fail(res, 409, 'A send is already in progress.');
-  const list = recipients(req.body.onlyUnsent, draft.exclude);
+  const list = recipientsFor(req.body, draft);
   if (list.length === 0) return fail(res, 400, 'Nobody to send to.');
   const onlyUnsent = req.body.onlyUnsent === true;
   mailer.startJob(list, draft.subject, draft.body, store, { cc: draft.cc, bcc: draft.bcc, onlyUnsent, overrides: draft.overrides });
-  audit(req, 'email_send_all', { total: list.length, onlyUnsent, cc: draft.cc.length, bcc: draft.bcc.length });
+  audit(req, req.body.onlyId === undefined ? 'email_send_all' : 'email_send_one', { ...(req.body.onlyId !== undefined && { id: list[0].id }), total: list.length, onlyUnsent, cc: draft.cc.length, bcc: draft.bcc.length });
   res.json({ started: true, total: list.length });
 });
 

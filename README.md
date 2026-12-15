@@ -118,6 +118,9 @@ On **Participants**, click **Export** → **All participants** (one column per d
 1. On the laptop: **Participants → ⋯ → Download full backup**.
 2. On the other copy: **Participants → ⋯ → Restore from backup**, and choose that file. Everyone keeps the same QR code.
 
+**Render free plan:** add the backup as a Secret File named `checkin-backup.json` (Environment → Secret Files). Whenever the app starts
+with an empty list, it loads the participants from that file. Check-ins made on Render are still erased at each restart.
+
 Use one copy for check-in at a time: they don't share check-ins. On Render, add a persistent disk mounted at `/var/data` and set
 `DB_FILE=/var/data/checkin.db`, otherwise everything is erased at each restart. The backup holds names and emails: never commit or share it.
 

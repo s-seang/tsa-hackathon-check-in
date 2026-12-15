@@ -1069,6 +1069,8 @@ function updateSendState() {
 
   $('#send-hint').textContent = hint;
   $('#btn-send').disabled = Boolean(hint);
+  $('#btn-send-one').disabled = Boolean(hint) || !previewPerson;
+  $('#btn-send-one').title = previewPerson ? `Send only to ${previewPerson.name} (${previewPerson.email})` : '';
   $('#btn-send').textContent = n ? `Send to ${plural(n, 'person').replace('persons', 'people')}` : 'Send';
   $('#btn-test').disabled = !config.emailConfigured || !hasText || !n;
   $('#cnt-unsent').textContent = participants.filter((p) => !p.qr_sent).length;
@@ -1378,7 +1380,45 @@ async function startSend({ retry = false } = {}) {
   }
 }
 $('#btn-send').addEventListener('click', () => startSend());
-$('#pg-retry').addEventListener('click', () => startSend({ retry: true }));
+
+/** Send to one person only: the one shown in the preview. Works even if they already got their QR code. */
+let sendOneJob = null; // { startedAt, id } of the last such send, so "Retry" tries only that person again
+async function startSendOne(id) {
+  const p = participants.find((x) => x.id === id);
+  if (!p) return toast('Choose a person in the preview first', true);
+  if (!$('#pv-editor').classList.contains('hidden')) return toast('Save or cancel your edit of this email first', true);
+  const d = { ...draft(), onlyId: p.id, onlyUnsent: true, exclude: [] };
+  const subject = (d.overrides[p.id] || d).subject;
+  const copies = [...d.cc, ...d.bcc];
+  const row = (label, value) => `<li><span>${label}</span><span>${value}</span></li>`;
+  const ok = await confirmDialog({
+    title: `Send only to ${p.name}?`,
+    html: `No other participant gets this email.
+      <ul class="confirm-list">
+        ${row('To', `<b>${escapeHtml(p.name)}</b><br>${escapeHtml(p.email)}`)}
+        ${copies.length ? row('Copy to', escapeHtml(copies.join(', '))) : ''}
+        ${row('Subject', escapeHtml(subject))}
+        ${p.qr_sent ? row('Note', 'Already received a QR email. The QR code is the same.') : ''}
+      </ul>`,
+    okText: 'Send to this person only',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/email/send', { method: 'POST', body: d });
+    const job = await api('/api/email/status');
+    jobStartedHere = job.startedAt;
+    sendOneJob = { startedAt: job.startedAt, id: p.id };
+    showProgress(true);
+    startPolling();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+$('#btn-send-one').addEventListener('click', () => startSendOne(previewPerson && previewPerson.id));
+$('#pg-retry').addEventListener('click', () => {
+  if (sendOneJob && currentJob && sendOneJob.startedAt === currentJob.startedAt) return startSendOne(sendOneJob.id);
+  startSend({ retry: true });
+});
 
 $('#pg-stop').addEventListener('click', async () => {
   await api('/api/email/stop', { method: 'POST' }).catch(() => {});

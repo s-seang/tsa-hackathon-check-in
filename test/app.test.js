@@ -664,3 +664,46 @@ test('a full backup can be restored with the same QR codes, and a bad file chang
   assert.equal(JSON.stringify(store.all()), before, 'identical after a restart too');
   assert.equal(store.findById(p.id).checkins.length, 1);
 });
+
+test('an empty list is filled from the seed file, but an existing list is never replaced', () => {
+  const store = require('../lib/store');
+  const file = path.join(tmpDir, 'seed.json');
+  fs.writeFileSync(file, JSON.stringify(store.backup()));
+  const before = JSON.stringify(store.all());
+  assert.equal(store.seedIfEmpty(file), null, 'list is not empty');
+  store.removeAll();
+  assert.equal(store.seedIfEmpty(path.join(tmpDir, 'missing.json')), null);
+  assert.ok(store.seedIfEmpty(file).participants > 0);
+  assert.equal(JSON.stringify(store.all()), before, 'same people and QR codes');
+});
+
+test('"One person" sends only to that person, and to nobody if nobody is chosen', async () => {
+  const store = require('../lib/store');
+  const mailer = require('../lib/mailer');
+  const sentTo = [];
+  mailer._setTransporter({ sendMail: async (m) => { sentTo.push(m.to.address || m.to); } });
+  process.env.GMAIL_USER = 'sender@example.com';
+  process.env.GMAIL_APP_PASSWORD = 'x';
+  try {
+    const p = store.add({ name: 'Only Me', email: 'only.me@example.com' });
+    p.qr_sent = true; // can be sent again
+    store.save();
+    const d = { subject: 'Hi', body: '{{qr}}', onlyUnsent: true, exclude: [p.id] };
+
+    for (const onlyId of ['', null, 'nope', '0000000000']) {
+      assert.equal((await post('/api/email/send', { ...d, onlyId })).status, 400, `onlyId ${onlyId}`);
+      assert.equal((await post('/api/email/preview', { ...d, onlyId })).status, 400);
+    }
+    assert.deepEqual(sentTo, []);
+
+    const preview = await (await post('/api/email/preview', { ...d, onlyId: p.id, index: 5 })).json();
+    assert.deepEqual([preview.total, preview.participant.id], [1, p.id]);
+    const r = await (await post('/api/email/send', { ...d, onlyId: p.id })).json();
+    assert.equal(r.total, 1);
+    while (mailer.job.running) await new Promise((x) => setTimeout(x, 5));
+    assert.deepEqual(sentTo, ['only.me@example.com']);
+  } finally {
+    process.env.GMAIL_USER = '';
+    process.env.GMAIL_APP_PASSWORD = '';
+  }
+});

@@ -478,7 +478,7 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 .chip-qr:hover { background: #e8f0fe; }
 .c-insert-hint { margin-left: 4px; }
 .c-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--line); background: #fafafc; flex-wrap: wrap; }
-.c-foot-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.c-foot-right { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; margin-left: auto; }
 .btn-send { padding: 10px 20px; }
 .btn-send::after { content: '→'; }
 
