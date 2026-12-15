@@ -126,6 +126,7 @@ window.addEventListener('hashchange', showPage);
 $('#top-search').addEventListener('submit', (e) => {
   e.preventDefault();
   $('#p-search').value = $('#top-search-input').value;
+  $('#p-team').value = ''; // search everyone, not just the team chosen earlier
   location.hash = 'participants';
   renderParticipants();
 });
@@ -395,11 +396,51 @@ const QR_ICON = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h8v8H
 function teamOf(p) {
   const extra = p.extra || {};
   const keys = Object.keys(extra);
-  const key = keys.find((k) => /team/i.test(k)) || keys.find((k) => /^(organi[sz]ation|org)$/i.test(k.trim()));
+  const key = keys.find((k) => /^team$/i.test(k.trim())) || keys.find((k) => /team/i.test(k)) || keys.find((k) => /^(organi[sz]ation|org)$/i.test(k.trim()));
   return key ? String(extra[key] || '') : '';
 }
 
+/** Fill the menu: the two A–Z sorts pinned on top, then the teams. Keeps the current choice if it still exists. */
+function renderTeamFilter() {
+  const select = $('#p-team');
+  const chosen = select.value;
+  const teams = [...new Set(participants.map((p) => teamOf(p).trim()).filter(Boolean))].sort(byText);
+  const sorts = [['s:name', 'Name A–Z'], ['s:team', 'Team A–Z']];
+  const mail = [['m:sent', `Sent (${participants.filter((p) => p.qr_sent).length})`],
+    ['m:unsent', `Not sent (${participants.filter((p) => !p.qr_sent).length})`]];
+  const options = [['', 'All teams'], ...teams.map((t) => [`t:${t}`, t])];
+  if (teams.length && participants.some((p) => !teamOf(p).trim())) options.push(['none', 'No team']);
+  const group = (label, list) => `<optgroup label="${label}">${list
+    .map(([v, text]) => `<option value="${escapeHtml(v)}">${escapeHtml(text)}</option>`).join('')}</optgroup>`;
+  const html = group('Sort everyone', sorts) + group('QR email', mail) + group('Show team', options);
+  if (select.dataset.html === html) return; // unchanged: don't disturb an open menu
+  select.dataset.html = html;
+  select.innerHTML = html;
+  select.value = [...sorts, ...mail, ...options].some(([v]) => v === chosen) ? chosen : '';
+}
+
+const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+/**
+ * Order of the table. With an A–Z sort chosen: purely by name or by team. Otherwise whoever checked in most recently is on top. Everyone who has not
+ * checked in yet follows by team, A–Z (no team last), in list order within a team.
+ */
+function sortParticipants(list, how) {
+  if (how === 's:name') return [...list].sort((a, b) => byText(a.name, b.name));
+  if (how === 's:team') {
+    return [...list].sort((a, b) => !teamOf(a).trim() - !teamOf(b).trim() ||
+      byText(teamOf(a).trim(), teamOf(b).trim()) || byText(a.name, b.name));
+  }
+  return [...list].sort((a, b) =>
+    (b.checked_in_at || '').localeCompare(a.checked_in_at || '') ||
+    !teamOf(a).trim() - !teamOf(b).trim() ||
+    byText(teamOf(a).trim(), teamOf(b).trim()));
+}
+
 function renderParticipants() {
+  renderTeamFilter();
+  const choice = $('#p-team').value; // an A–Z sort ("s:…"), QR email sent or not ("m:…"), a team ("t:…"), "none", or "" for everyone
+  const team = /^[sm]:/.test(choice) ? '' : choice;
   const q = $('#p-search').value.trim().toLowerCase();
   const present = participants.filter((p) => p.checked_in).length;
   $('#p-count').textContent = participants.length;
@@ -407,7 +448,10 @@ function renderParticipants() {
   $('#tab-in').textContent = present;
   $('#tab-out').textContent = participants.length - present;
 
-  const list = participants.filter((p) => {
+  const list = sortParticipants(participants, choice).filter((p) => {
+    if (choice === 'm:sent' && !p.qr_sent) return false;
+    if (choice === 'm:unsent' && p.qr_sent) return false;
+    if (team && team !== (teamOf(p).trim() ? `t:${teamOf(p).trim()}` : 'none')) return false;
     if (pFilter === 'in' && !p.checked_in) return false;
     if (pFilter === 'out' && p.checked_in) return false;
     return !q || p.name.toLowerCase().includes(q) || p.email.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) ||
@@ -423,6 +467,7 @@ function renderParticipants() {
   if (byDay) return renderByDay(dayKeys, list);
 
   $('#p-empty').classList.toggle('hidden', participants.length > 0);
+  $('#p-nomatch').classList.toggle('hidden', !participants.length || list.length > 0);
   $('#p-rows').innerHTML = list
     .map((p) => {
       const id = escapeHtml(p.id);
@@ -440,6 +485,9 @@ function renderParticipants() {
         <td>${checkins}</td>
         ${p.checked_in_at ? `<td class="time last"><b>${fmtHour(p.checked_in_at)}</b><span>${p.checked_in ? 'Today' : fmtDay(p.checked_in_at)}</span></td>` : '<td class="time dim">—</td>'}
         <td><button class="qr-btn" data-qr="${escapeHtml(p.id)}" title="Show QR code">${QR_ICON}</button></td>
+        <td>${p.qr_sent
+          ? `<span class="tag tag-green" title="Sent ${fmtDay(p.qr_sent_at)} ${fmtHour(p.qr_sent_at)}">Sent</span>`
+          : `<span class="tag tag-unsent" title="${escapeHtml(p.qr_error || '')}">Not sent</span>`}</td>
         <td>${p.checked_in ? '<span class="status status-present">Present</span>' : '<span class="status status-absent">Absent</span>'}</td>
         <td class="end"><button class="mark-btn" data-checkin="${id}" title="Add a check-in now">Check in</button><button class="trash-btn" data-del="${escapeHtml(p.id)}" title="Delete ${escapeHtml(p.name)}" aria-label="Delete ${escapeHtml(p.name)}"></button></td>
       </tr>`;
@@ -448,6 +496,7 @@ function renderParticipants() {
 }
 
 $('#p-search').addEventListener('input', renderParticipants);
+$('#p-team').addEventListener('change', renderParticipants);
 $('#p-tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
@@ -487,7 +536,7 @@ function renderByDay(dayKeys, list) {
               <span class="times">${times.map((t) => `<span class="time-chip">${fmtHour(t)}</span>`).join('')}</span>
             </li>`)
             .join('')
-        : '<li class="none">No matches for your search on this day.</li>';
+        : '<li class="none">No matches for your filters on this day.</li>';
       return `<section class="day-card${day === todayKey ? ' is-today' : ''}">
         <header>
           <h3>${fmtDayHeading(day)}${day === todayKey ? ' <span class="tag tag-green">Today</span>' : ''}</h3>
@@ -693,6 +742,7 @@ async function importFile(file) {
       ${r.skipped.length ? `<details class="skipped"><summary>Why ${r.skipped.length === 1 ? '1 row was' : `${r.skipped.length} rows were`} skipped</summary><ul>${skippedList}</ul>${r.skipped.length > 50 ? `<p class="muted small">…and ${r.skipped.length - 50} more</p>` : ''}</details>` : ''}
     </div>`;
     refreshStats();
+    loadParticipants(); // the email page offers the Team Name and Member # buttons right away
   } catch (err) {
     box.innerHTML = `<div class="import-summary notice notice-red">${escapeHtml(err.message)} Choose another file above to try again.</div>`;
   } finally {
@@ -797,9 +847,29 @@ const draftKey = () => JSON.stringify(draft());
 const recipients = () =>
   participants.filter((p) => !(toMode === 'unsent' && p.qr_sent) && !excluded.includes(p.id));
 
-function saveDraft() {
-  try { localStorage.setItem('emailDraft', JSON.stringify({ ...draft(), toMode })); } catch { /* fine */ }
+// The draft is saved in the database a moment after you stop typing.
+let draftLoaded = false; // don't overwrite the saved draft before it has been read
+let draftDirty = false;
+let draftWarned = false;
+async function sendDraft(options = {}) {
+  if (!draftLoaded || !draftDirty) return;
+  draftDirty = false;
+  try {
+    await api('/api/email/draft', { method: 'PUT', body: { draft: { ...draft(), toMode } }, ...options });
+    draftWarned = false;
+  } catch {
+    draftDirty = true; // tried again with the next change
+    if (!draftWarned) toast('Your email draft could not be saved', true);
+    draftWarned = true;
+  }
 }
+const sendDraftSoon = debounce(sendDraft, 500);
+function saveDraft() {
+  draftDirty = true;
+  sendDraftSoon();
+}
+// Closing the tab right after typing: still save it.
+window.addEventListener('pagehide', () => sendDraft({ keepalive: true }));
 
 function draftChanged() {
   saveDraft();
@@ -851,26 +921,62 @@ for (const kind of ['cc', 'bcc']) {
 
 // Tell the user where the QR code will end up.
 const HAS_QR = /\{\{\s*qr\s*\}\}/i;
+const BUILT_IN = ['name', 'email', 'id', 'qr'];
+/** Every column kept from the imported CSVs that can be used as {{Column}} in an email. */
+const emailColumns = () =>
+  [...new Set(participants.flatMap((p) => Object.keys(p.extra || {}).map((k) => k.trim())))]
+    .filter((k) => k && !/[{}]/.test(k) && !BUILT_IN.includes(k.toLowerCase()));
+
+/** One Insert button per imported column. */
+let shownColumns = null;
+function renderColumnChips() {
+  const cols = emailColumns();
+  const key = JSON.stringify(cols);
+  if (key === shownColumns) return;
+  shownColumns = key;
+  $('#col-chips').innerHTML = cols
+    .map((c) => `<button type="button" class="chip" data-ph="{{${escapeHtml(c)}}}" title="${escapeHtml(c)}"><span>${escapeHtml(c)}</span></button>`)
+    .join('');
+}
+
+/** {{words}} in the email that match no column: people would receive them as typed. */
+function unknownPlaceholders() {
+  const known = new Set([...BUILT_IN, ...emailColumns().map((c) => c.toLowerCase())]);
+  const text = `${$('#em-subject').value}\n${$('#em-body').value}`;
+  return [...new Set([...text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].map((m) => m[1]))].filter((k) => !known.has(k.toLowerCase()));
+}
+
 function updateQrHint() {
+  const unknown = participants.length ? unknownPlaceholders() : [];
+  $('#qr-hint').classList.toggle('warn', unknown.length > 0);
+  if (unknown.length) {
+    $('#qr-hint').textContent = `⚠ No column called ${unknown.map((u) => `{{${u}}}`).join(', ')}: it will be sent exactly as typed`;
+    return;
+  }
   $('#qr-hint').textContent = HAS_QR.test($('#em-body').value)
     ? '✓ Event card with QR code goes where {{qr}} is'
     : 'No {{qr}} yet: the event card won’t show in the message (only attached as a PNG)';
 }
 
 // Placeholder buttons insert {{name}} etc. where the cursor is.
-$$('.chip[data-ph]').forEach((chip) =>
-  chip.addEventListener('click', () => {
-    const ta = $('#em-body');
-    const pos = ta.selectionStart ?? ta.value.length;
-    ta.value = ta.value.slice(0, pos) + chip.dataset.ph + ta.value.slice(ta.selectionEnd ?? pos);
-    ta.focus();
-    ta.selectionStart = ta.selectionEnd = pos + chip.dataset.ph.length;
-    draftChanged();
-  })
-);
+// They go into the subject if that was used last ({{qr}} always goes in the message).
+let insertInto = $('#em-body');
+for (const el of [$('#em-subject'), $('#em-body')]) el.addEventListener('focus', () => { insertInto = el; });
+$('.c-insert').addEventListener('click', (e) => {
+  const chip = e.target.closest('.chip[data-ph]');
+  if (!chip) return;
+  const ta = chip.classList.contains('chip-qr') ? $('#em-body') : insertInto;
+  const pos = ta.selectionStart ?? ta.value.length;
+  ta.value = ta.value.slice(0, pos) + chip.dataset.ph + ta.value.slice(ta.selectionEnd ?? pos);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = pos + chip.dataset.ph.length;
+  draftChanged();
+});
 
 /** Enable/disable "Send" and "Send test", and explain why in the hint. */
 function updateSendState() {
+  renderColumnChips();
+  updateQrHint();
   const d = draft();
   const n = recipients().length;
   const hasText = d.subject.trim() && d.body.trim();
@@ -1353,9 +1459,13 @@ async function init() {
   $('#event-name').textContent = config.eventName || 'Event Check-in';
   document.title = config.eventName || 'Event Check-in';
 
-  // Restore the email draft from last time.
+  // Restore the email draft. Drafts used to be kept in this browser; the first time, move it to the database.
   try {
-    const saved = JSON.parse(localStorage.getItem('emailDraft') || 'null');
+    let saved = (await api('/api/email/draft')).draft;
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem('emailDraft') || 'null'); } catch { /* ignore */ }
+    const moveOld = !saved && old;
+    if (moveOld) saved = old;
     if (saved) {
       $('#em-subject').value = saved.subject || '';
       $('#em-body').value = saved.body || '';
@@ -1365,7 +1475,15 @@ async function init() {
       overrides = saved.overrides && typeof saved.overrides === 'object' ? saved.overrides : {};
       setToMode(saved.toMode || 'unsent');
     }
-  } catch { /* ignore */ }
+    draftLoaded = true;
+    if (moveOld) {
+      draftDirty = true;
+      await sendDraft();
+    }
+    if (!draftDirty) try { localStorage.removeItem('emailDraft'); } catch { /* ignore */ }
+  } catch (err) {
+    toast(`Could not load your email draft: ${err.message}`, true);
+  }
 
   updateQrHint();
   loadMe();

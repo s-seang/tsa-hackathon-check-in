@@ -127,6 +127,7 @@
               <div class="menu" id="menu-export">
                 <a href="/api/export/all.csv" download><b>All participants</b><span>With check-ins per day, as CSV</span></a>
                 <a href="/api/export/present.csv" download><b>Present Participants</b><span>Only participants who have checked in</span></a>
+                <a href="/api/export/emails.csv" download><b>QR email history</b><span>Every email sent or failed, and from which address</span></a>
               </div>
             </div>
             <div class="menu-wrap">
@@ -145,16 +146,20 @@
             <button data-filter="out">Absent today <span id="tab-out">0</span></button>
             <button data-filter="days">By day <span id="tab-days">0</span></button>
           </div>
-          <input id="p-search" class="pill pill-input" placeholder="Search name, email or team" autocomplete="off">
+          <div class="filter-tools">
+            <select id="p-team" class="pill pill-select" aria-label="Sort A–Z, or filter by QR email or team"><option value="">All teams</option></select>
+            <input id="p-search" class="pill pill-input" placeholder="Search name, email or team" autocomplete="off">
+          </div>
         </div>
 
         <div id="p-days" class="by-day hidden"></div>
 
         <div class="table-wrap" id="p-table">
           <table class="table">
-            <thead><tr><th>Name</th><th>Email</th><th>From team</th><th>Check-ins</th><th>Last check-in</th><th>QR</th><th>Today</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Email</th><th>From team</th><th>Check-ins</th><th>Last check-in</th><th>QR</th><th>QR email</th><th>Today</th><th></th></tr></thead>
             <tbody id="p-rows"></tbody>
           </table>
+          <div id="p-nomatch" class="empty hidden">Nobody matches these filters.</div>
           <div id="p-empty" class="empty hidden">No participants yet. <a href="#import">Import a CSV</a> to get started.</div>
         </div>
       </section>
@@ -173,7 +178,7 @@
             <div class="drop-title">Drop your CSV file here</div>
             <div class="muted small">or</div>
             <span class="btn drop-btn">Choose file</span>
-            <div class="muted small drop-foot">.csv files up to 10 MB · people already in the list are skipped</div>
+            <div class="muted small drop-foot">.csv files up to 10 MB · uses Full Name, Email, Team Name and Member #</div>
           </label>
           <div id="import-result"></div>
         </div>
@@ -236,6 +241,7 @@
               <button type="button" class="chip" data-ph="{{name}}">name</button>
               <button type="button" class="chip" data-ph="{{email}}">email</button>
               <button type="button" class="chip" data-ph="{{id}}">ID</button>
+              <span id="col-chips" class="col-chips"></span>
               <button type="button" class="chip chip-qr" data-ph="{{qr}}" title="Put the QR code where your cursor is">qr</button>
               <span class="muted small c-insert-hint" id="qr-hint"></span>
             </div>

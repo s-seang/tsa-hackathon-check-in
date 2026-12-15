@@ -71,7 +71,7 @@ test('server starts and serves the page', async () => {
 
 test('CSV import adds valid rows and skips bad/duplicate ones', async () => {
   const csv =
-    '﻿Name,Email,Organization\n' +
+    '﻿Name,Email,Team Name\n' +
     'Sok Dara,dara@example.com,TSA\n' +
     '"Chan, Sophea",sophea@example.com,MPTC\n' +
     'No Email,,X\n' +
@@ -90,8 +90,8 @@ test('CSV import adds valid rows and skips bad/duplicate ones', async () => {
 
   const list = await (await get('/api/participants')).json();
   assert.equal(list.length, 3);
-  assert.equal(list[1].name, 'Chan, Sophea');
-  assert.equal(list[0].extra.Organization, 'TSA');
+  assert.equal(list[1].name, 'CHAN, Sophea');
+  assert.equal(list[0].extra['Team Name'], 'TSA');
 });
 
 test('CSV import without an email column gives a clear error', async () => {
@@ -135,9 +135,9 @@ test('export of all participants downloads as CSV', async () => {
   const text = await res.text();
   const lines = text.trim().split('\r\n');
   assert.equal(lines.length, 4); // header + 3 people
-  assert.match(lines[0], /^﻿?Name,Email,Organization,Check-ins,From team/);
-  assert.ok(text.includes(',TSA'), 'organization is used as the team');
-  assert.ok(text.includes('"Chan, Sophea"'), 'commas inside names must be quoted');
+  assert.match(lines[0], /^﻿?Name,Email,Team Name,Check-ins,From team/);
+  assert.ok(text.includes(',TSA'), 'team is exported');
+  assert.ok(text.includes('"CHAN, Sophea"'), 'commas inside names must be quoted');
   assert.ok(text.includes('សុខ ដារ៉ា'), 'Khmer names must survive');
 });
 
@@ -147,7 +147,7 @@ test('present participants export only includes people who checked in', async ()
   assert.match(res.headers.get('content-disposition'), /participants-present-.*\.csv/);
   const lines = (await res.text()).trim().split('\r\n');
   assert.equal(lines.length, 2); // header + 1 person
-  assert.match(lines[0], /^﻿?Name,Email,Organization,Check-ins,From team,"\w{3}, \w{3} \d+, \d{4}"/);
+  assert.match(lines[0], /^﻿?Name,Email,Team Name,Check-ins,From team,"\w{3}, \w{3} \d+, \d{4}"/);
   assert.match(lines[1], /,1,[^,]*,\d{1,2}:\d{2} (AM|PM)/);
 });
 
@@ -194,13 +194,13 @@ test('old data files with one check-in are upgraded', () => {
 });
 
 test('email preview shows the right person with placeholders filled in', async () => {
-  const res = await post('/api/email/preview', { subject: 'Ticket for {{name}}', body: 'Hi {{name}} ({{email}}) from {{organization}}\n{{qr}}', index: 1 });
+  const res = await post('/api/email/preview', { subject: 'Ticket for {{name}}', body: 'Hi {{name}} ({{email}}) from {{team name}}\n{{qr}}', index: 1 });
   const data = await res.json();
   assert.equal(res.status, 200);
   assert.equal(data.total, 3);
   assert.equal(data.index, 1);
-  assert.equal(data.subject, 'Ticket for Chan, Sophea');
-  assert.match(data.html, /Hi Chan, Sophea \(sophea@example.com\) from MPTC/);
+  assert.equal(data.subject, 'Ticket for CHAN, Sophea');
+  assert.match(data.html, /Hi CHAN, Sophea \(sophea@example.com\) from MPTC/);
   assert.match(data.html, /data:image\/png;base64,/);
 });
 
@@ -283,7 +283,7 @@ test('security: spreadsheet formulas in names are neutralised in exports', async
   const res = await post('/api/participants', { name: '=HYPERLINK("http://evil")', email: 'formula@example.com' });
   assert.equal(res.status, 201);
   const text = await (await get('/api/export/all.csv')).text();
-  assert.ok(text.includes(`"'=HYPERLINK(""http://evil"")"`));
+  assert.ok(text.includes(`"'=hyperlink(""http://evil"")"`));
 });
 
 test('security: a CSV column named __proto__ cannot pollute objects', async () => {
@@ -502,11 +502,17 @@ test('database: an old participants.json is copied in once', () => {
 
 // ---------------- Event card ----------------
 
-test('event card: name in "First LAST" style, served as a PNG, and used in the email', async () => {
-  const { badgeName } = require('../lib/badge');
-  assert.equal(badgeName('Sok Dara'), 'Sok DARA');
-  assert.equal(badgeName('  Chhunly '), 'Chhunly');
-  assert.equal(badgeName('Mary Ann Lee'), 'Mary Ann LEE');
+test('event card: name in "LAST First" style, served as a PNG, and used in the email', async () => {
+  const { formatName } = require('../lib/names');
+  const cases = {
+    'Sok Dara': 'SOK Dara', 'sok dara': 'SOK Dara', 'SOK DARA': 'SOK Dara', 'SOK Dara': 'SOK Dara',
+    'Dara SOK': 'SOK Dara', 'Teang Vong Sarith': 'TEANG Vong Sarith', '  Chhunly ': 'Chhunly',
+    'សុខ ដារ៉ា': 'សុខ ដារ៉ា', 'SOK S.': 'SOK S.',
+  };
+  for (const [typed, shown] of Object.entries(cases)) {
+    assert.equal(formatName(typed), shown);
+    assert.equal(formatName(shown), shown, 'formatting twice changes nothing');
+  }
 
   const add = await post('/api/participants', { name: 'Card Person', email: 'card.person@example.com' });
   const { id } = await add.json();
@@ -522,27 +528,84 @@ test('event card: name in "First LAST" style, served as a PNG, and used in the e
   assert.equal(email.attachments[0].filename, 'event-card.png');
 });
 
-// ---------------- Import keeps every column ----------------
+// ---------------- Import takes only name, email, team name and member # ----------------
 
-test('import keeps every CSV column, and a second import updates people already in the list', async () => {
-  const csv1 = 'First Name,Last Name,Email,Team Name,Phone,T-shirt\nAll,Cols,all.cols@example.com,Rocket,012 345 678,M\n';
-  const r1 = await (await post('/api/participants/import', { csv: csv1 })).json();
-  assert.equal(r1.added, 1);
-  let p = (await (await get('/api/participants')).json()).find((x) => x.email === 'all.cols@example.com');
-  assert.equal(p.name, 'All Cols');
-  assert.deepEqual(p.extra, { 'First Name': 'All', 'Last Name': 'Cols', 'Team Name': 'Rocket', Phone: '012 345 678', 'T-shirt': 'M' });
+test('import finds the titles on row 4 and takes only the four columns', async () => {
+  const csv =
+    'Open Data Hackathon - participants,,,,,,,,,,,,\n' +
+    ',,,,,,,,,,,,\n' +
+    ',,,,,,,,,,,,\n' +
+    'Team No.,Theme,Rank in Theme,Team Name,Member #,Role,Full Name,Gender,Phone (Telegram),Email,Major / Field of Study,University / Institute,Current Year\n' +
+    '1,Health,2,Rocket,1,Team Leader (1st listed),Sheet Person,Male,012 345 678,sheet@example.com,Data Science,RUPP,Year 3\n' +
+    '1,Health,2,Rocket,2,Member,No Email,Male,,,Data Science,RUPP,Year 3\n';
+  const r = await (await post('/api/participants/import', { csv })).json();
+  assert.equal(r.added, 1);
+  assert.deepEqual(r.skipped, [{ row: 6, reason: 'Missing email' }], 'row number matches the spreadsheet');
+  const find = async () => (await (await get('/api/participants')).json()).find((x) => x.email === 'sheet@example.com');
+  const p = await find();
+  assert.equal(p.name, 'SHEET Person');
+  assert.deepEqual(p.extra, { 'Team Name': 'Rocket', 'Member #': '1' });
 
-  // Same person again, with a new column and a changed value: updated, not added or skipped.
-  const csv2 = 'Name,Email,T-shirt,Dietary\nSomeone Else,ALL.COLS@example.com,L,Vegetarian\n';
-  const r2 = await (await post('/api/participants/import', { csv: csv2 })).json();
-  assert.deepEqual([r2.added, r2.updated, r2.skipped.length], [0, 1, 0]);
-  p = (await (await get('/api/participants')).json()).find((x) => x.email === 'all.cols@example.com');
-  assert.equal(p.name, 'All Cols', 'name is not changed by a re-import');
-  assert.equal(p.extra['T-shirt'], 'L');
-  assert.equal(p.extra.Dietary, 'Vegetarian');
-  assert.equal(p.extra.Phone, '012 345 678', 'columns missing from the new file are kept');
+  const { fillPlaceholders } = require('../lib/mailer');
+  assert.equal(fillPlaceholders('{{Team Name}} {{member #}}', p), 'Rocket 1');
 
-  const exp = await (await get('/api/export/all.csv')).text();
-  const header = exp.replace(/^﻿/, '').split('\r\n')[0];
-  for (const col of ['First Name', 'Last Name', 'Team Name', 'Phone', 'T-shirt', 'Dietary']) assert.ok(header.includes(col), `export has ${col}`);
+  // Same person again with another team: updated; name and QR code stay the same.
+  const again = await (await post('/api/participants/import', { csv: 'Name,Email,Team Name\nOther,SHEET@example.com,Comet\n' })).json();
+  assert.deepEqual([again.added, again.updated], [0, 1]);
+  const q = await find();
+  assert.equal(q.id, p.id);
+  assert.equal(q.name, 'SHEET Person');
+  assert.deepEqual(q.extra, { 'Team Name': 'Comet', 'Member #': '1' });
+});
+
+test('a merged team name goes to every member of that team, and not to the next team', () => {
+  const { parseParticipantsCsv } = require('../lib/csv');
+  const csv =
+    'Heading,,,\nTeam Name,Member #,Full Name,Email\n' +
+    '1st prize,1,A1,\n,2,A2,a2@example.com\n,3,A3,a3@example.com\n' + // the first member has no email
+    'PreyLangAI,1,B1,b1@example.com\n,2,B2,b2@example.com\n' +
+    ',1,C1,c1@example.com\n,2,C2,c2@example.com\n'; // a team with no name
+  const teams = parseParticipantsCsv(csv).rows.map((r) => [r.name, r.extra['Team Name']]);
+  assert.deepEqual(teams, [['A2', '1st prize'], ['A3', '1st prize'], ['B1', 'PreyLangAI'], ['B2', 'PreyLangAI'], ['C1', ''], ['C2', '']]);
+  // No Member # column: a blank team stays blank.
+  assert.equal(parseParticipantsCsv('Name,Email,Team\nX,x@example.com,Red\nY,y@example.com,\n').rows[1].extra['Team Name'], '');
+});
+
+// ---------------- Everything is kept in the database ----------------
+
+test('email draft, email history, last send and activity are in the database after a restart', async () => {
+  const store = require('../lib/store');
+  const mailer = require('../lib/mailer');
+  const draft = { subject: 'Hello', body: 'Hi {{name}}', cc: [], bcc: ['b@example.com'], exclude: [], overrides: {}, toMode: 'all' };
+  const put = (body) => fetch(base + '/api/email/draft', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await put({ draft })).status, 200);
+  assert.equal((await put({})).status, 400);
+  assert.equal((await fetch(base + '/api/email/draft', { anonymous: true })).status, 401);
+
+  mailer._setTransporter({
+    sendMail: async (msg) => { if (msg.to.address.startsWith('bad')) throw new Error('Limit exceeded'); },
+  });
+  const people = [store.add({ name: 'Log One', email: 'log1@example.com' }), store.add({ name: 'Log Two', email: 'bad.log@example.com' })];
+  mailer.startJob(people, 'Pass for {{name}}', 'Text', store);
+  while (mailer.job.running) await new Promise((r) => setTimeout(r, 5));
+
+  store.load(); // reads everything from the file again, like a restart
+  assert.deepEqual((await (await get('/api/email/draft')).json()).draft, draft);
+  const log = store.emailLog().filter((e) => people.some((p) => p.id === e.participant_id));
+  assert.deepEqual(log.map((e) => [e.name, e.status, e.error]), [['LOG One', 'sent', null], ['LOG Two', 'failed', 'Limit exceeded']]);
+  assert.equal(log[0].subject, 'Pass for LOG One');
+  const last = store.lastSend();
+  assert.deepEqual([last.sent, last.failed, last.running], [1, 1, false]);
+  const csv = await (await get('/api/export/emails.csv')).text();
+  assert.match(csv, /LOG Two,bad\.log@example\.com,Failed/);
+
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(store.DB_FILE, { readOnly: true });
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM activity WHERE action = 'export_emails'").get().n >= 1);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM email_log').get().n, store.emailLog().length, 'loading again does not copy the history twice');
+  db.close();
+
+  mailer.restoreJob({ ...last, running: true });
+  assert.equal(mailer.job.running, false);
+  assert.match(mailer.job.abortReason, /restarted/);
 });

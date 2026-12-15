@@ -7,7 +7,7 @@ This app holds personal data (names and emails) and can send email from your Gma
 ## Login
 
 - On the first visit, the laptop running the app shows **Create your account**: choose a username and a password (8+ characters).
-  This can only be done on that laptop, so nobody else on the network can claim the account.
+  This can only be done on that laptop, so nobody  else on the network can claim the account.
 - After that, every page, export and API call needs a login. Without one, you are sent to the login page.
 - The password is saved in `.env` as a **scrypt hash** (`ADMIN_PASSWORD_HASH`), never as plain text.
 - A login lasts **12 hours**, in an `HttpOnly`, `SameSite=Strict` cookie signed with `SESSION_SECRET` (made automatically in `.env`).
@@ -43,7 +43,7 @@ This app holds personal data (names and emails) and can send email from your Gma
 | **Private files**: `data/` is readable only by your user account | Other accounts on the same computer reading data | `lib/store.js` |
 | **Short error messages**: details go to the terminal, not the browser | Leaking internal information | error handler in `server.js` |
 | **No caching** of API responses | Data left behind in browser caches | `Cache-Control: no-store` |
-| **Audit log** in `data/audit.log` | Not knowing what happened. Imports, exports, deletes and email sends are recorded. | `lib/audit.js` |
+| **Audit log** in the database, with a text copy in `data/audit.log` | Not knowing what happened. Imports, exports, deletes and email sends are recorded. | `lib/audit.js` |
 
 Run `npm test` to check all of the above.
 

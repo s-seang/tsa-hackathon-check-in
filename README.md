@@ -7,7 +7,7 @@ A small web app for running check-in at an event:
 3. **Scan** QR codes at the door with the laptop camera (or a USB scanner) to check people in.
 4. **Export** the full list, or an attendance log with every check-in by day and time, as CSV.
 
-Everything runs on your own laptop. Participant data is saved in a database file, `data/checkin.db` (SQLite, built into Node.js, so there is nothing extra to install).
+Everything runs on your own laptop. Participants, check-ins, the email draft, the history of every QR email and the activity log are saved in a database file, `data/checkin.db` (SQLite, built into Node.js, so there is nothing extra to install).
 Everyone must **log in**. On the first visit, the laptop running the app asks you to create the admin username and password. By default only that laptop can open the app. See **[SECURITY.md](SECURITY.md)**.
 
 ---
@@ -53,18 +53,27 @@ Notes:
 
 ## The CSV file
 
-The first line must contain the column names. You need a `name` column and an `email` column:
+The app takes only these four columns and ignores everything else in the file:
+
+| Column | Needed? |
+| --- | --- |
+| **Full Name** (or `name`, or `first name` + `last name`) | Yes |
+| **Email** | Yes |
+| **Team Name** (or `team`) | No |
+| **Member #** | No |
 
 ```csv
-name,email,organization
-Sok Dara,dara@example.com,TSA
-Chan Sophea,sophea@example.com,MPTC
+full name,email,team name,member #
+Sok Dara,dara@example.com,Rocket,1
+Chan Sophea,sophea@example.com,Rocket,2
 ```
 
-- `first name` + `last name` columns also work instead of `name`.
-- **Every column is kept**, whatever it is called (team, phone, days, T-shirt size…), including the separate first/last name columns. Click a person's check-ins on **Participants** to see them under **Details from CSV**. They are in the exports, search finds them, and you can use any of them in emails, like `{{Team Name}}`.
-- Rows with a missing or invalid email are skipped and listed so you can fix them.
-- A person whose email is already in the list is not added twice. Their columns are updated from the new file instead (shown as **Updated**). Their name, QR code and check-ins stay the same. So importing the same file twice is safe, and you can import a newer copy of your form responses to bring in new columns.
+- The column titles can be lower down (for example on row 4, under a heading). The app looks for them in the first 30 rows.
+- A team name in merged cells is given to every member of that team. A new team starts when Member # starts again from 1.
+- Names are always written last name first, in capitals: `SOK Dara`. The first word is taken as the last name, unless another part is typed in capitals (`Dara SOK` also becomes `SOK Dara`).
+- Use `{{Team Name}}` and `{{Member #}}` in emails.
+- Rows with a missing or invalid email are skipped and listed, with their row number, so you can fix them.
+- A person whose email is already in the list is not added twice. Their team name and member # are updated instead (shown as **Updated**). Their name, QR code and check-ins stay the same.
 - From Excel: **File → Save As → CSV UTF-8**.
 
 A sample file is in `public/sample-participants.csv` (also downloadable from the Import page).
@@ -76,7 +85,7 @@ A sample file is in `public/sample-participants.csv` (also downloadable from the
 ### Sending QR codes (before the event)
 1. Go to **Send QR Codes** and connect Gmail (once).
 2. **To:** choose **Not sent yet** (usual) or **Everyone**. Click **Cc** / **Bcc** to copy other addresses on every email (type an address and press Enter).
-3. Write a subject and message. Use the **Insert** buttons for `{{name}}`, `{{email}}`, `{{id}}` (any CSV column name works too).
+3. Write a subject and message. Use the **Insert** buttons for `{{name}}`, `{{email}}`, `{{id}}`, `{{Team Name}}` and `{{Member #}}`.
 4. The preview on the right updates as you type. Use ‹ › (or the arrow keys) to check each person's email, or open **Recipients** and click a name.
 5. Click **Send test to me** and check it on your phone. Tests go only to you, never to Cc/Bcc.
 6. Click **Send to N people**, check the summary, and confirm. Emails go out one every 1.5 seconds with a live progress bar (sent / failed / left).
@@ -98,9 +107,11 @@ You can leave the page while sending; it continues on the server. Come back to s
    Walk-ins: **Participants** → **+ Add**, then **Check in** or click the QR icon to show their code.
 
 ### After the event
-On **Participants**, click **Export** → **All participants** (one column per day with every check-in time that day) or **Present Participants** (only people who have checked in). Columns: Name, Email, every column from your CSV, Check-ins, From team, then one column per day with every check-in time. The files open in Excel and Google Sheets.
+On **Participants**, click **Export** → **All participants** (one column per day with every check-in time that day) or **Present Participants** (only people who have checked in). Columns: Name, Email, Team Name, Member #, Check-ins, From team, then one column per day with every check-in time. The files open in Excel and Google Sheets.
 
 ---
+
+**Export → QR email history** lists every QR email that was sent or failed, when, and from which address.
 
 ## Settings (`.env`)
 
@@ -137,7 +148,7 @@ This checks that the server starts, that the security protections work, CSV impo
 | Camera doesn't start | Allow camera access in the browser (click the camera icon in the address bar). The camera only works on `http://localhost`, not from another computer's IP address. |
 | I want to start over | Participants page → **Delete all participants** (asks you to type DELETE), or delete `data/checkin.db` while the app is stopped. |
 | Another device can't connect | By default only this laptop can. See "Letting other devices connect" in SECURITY.md. |
-| Who did what? | See `data/audit.log` (imports, exports, deletes, email sends). |
+| Who did what? | See the `activity` table in the database, or the text copy in `data/audit.log` (imports, exports, deletes, email sends). |
 | Backup | Stop the app, then copy `data/checkin.db` somewhere safe. |
 
 ---
@@ -150,7 +161,7 @@ lib/store.js           saves/loads participants (database: data/checkin.db)
 lib/csv.js             reads the import CSV, writes the export CSVs
 lib/mailer.js          builds each email with its QR code and sends them in the background
 lib/security.js        rate limit, CSRF/host checks, security headers
-lib/audit.js           security log (data/audit.log)
+lib/audit.js           security log (database, with a text copy in data/audit.log)
 public/index.html      the page layout
 public/styles.css      the look
 public/app.js          what the buttons do (scanner, import, email preview, …)

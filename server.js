@@ -20,7 +20,7 @@ const { badgePng } = require('./lib/badge');
 const security = require('./lib/security');
 const { audit } = require('./lib/audit');
 const auth = require('./lib/auth');
-const { parseParticipantsCsv, participantsToCsv, attendanceToCsv, EMAIL_RE } = require('./lib/csv');
+const { parseParticipantsCsv, participantsToCsv, attendanceToCsv, emailLogToCsv, EMAIL_RE } = require('./lib/csv');
 const { setEnvValues } = require('./lib/envfile');
 
 // Render (render.com) sets RENDER=true and RENDER_EXTERNAL_HOSTNAME automatically.
@@ -40,6 +40,7 @@ const LIMITS = { name: 200, email: 254, subject: 300, body: 20000, code: 100, ro
 
 try {
   store.load();
+  mailer.restoreJob(store.lastSend());
 } catch (err) {
   console.error(`\n  Cannot start: ${err.message}\n`);
   process.exit(1);
@@ -185,8 +186,14 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-/** Is this request coming from this same computer? */
+/**
+ * Is this request coming from this same computer?
+ * A request that came through a proxy (it has X-Forwarded-For, as on Render) is never local,
+ * even though the proxy itself connects from 127.0.0.1. Otherwise anyone on the internet
+ * could create the admin account or change the Gmail settings.
+ */
 function isLocal(req) {
+  if (ON_RENDER || req.headers['x-forwarded-for'] || req.headers.forwarded) return false;
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 }
 
@@ -517,6 +524,31 @@ app.post('/api/email/send', (req, res) => {
   mailer.startJob(list, draft.subject, draft.body, store, { cc: draft.cc, bcc: draft.bcc, onlyUnsent, overrides: draft.overrides });
   audit(req, 'email_send_all', { total: list.length, onlyUnsent, cc: draft.cc.length, bcc: draft.bcc.length });
   res.json({ started: true, total: list.length });
+});
+
+// The email draft (subject, text, Cc/Bcc, who it goes to), kept in the database while it is being written.
+app.get('/api/email/draft', (req, res) => res.json({ draft: store.getSetting('email_draft') }));
+app.put('/api/email/draft', (req, res) => {
+  const d = req.body && req.body.draft;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return fail(res, 400, 'No draft received.');
+  const list = (v) => (Array.isArray(v) ? v.map(String) : []);
+  store.setSetting('email_draft', {
+    subject: String(d.subject || ''),
+    body: String(d.body || ''),
+    cc: list(d.cc),
+    bcc: list(d.bcc),
+    exclude: list(d.exclude),
+    overrides: d.overrides && typeof d.overrides === 'object' && !Array.isArray(d.overrides) ? d.overrides : {},
+    toMode: d.toMode === 'all' ? 'all' : 'unsent',
+  });
+  res.json({ ok: true });
+});
+
+// Every QR email that was sent or failed, and from which Gmail address.
+app.get('/api/export/emails.csv', (req, res) => {
+  const log = store.emailLog();
+  audit(req, 'export_emails', { count: log.length });
+  sendCsv(res, `qr-emails-${today()}.csv`, emailLogToCsv(log, store.dayKey));
 });
 
 app.get('/api/email/status', (req, res) => res.json(mailer.job));
