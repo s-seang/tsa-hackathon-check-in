@@ -113,6 +113,14 @@ On **Participants**, click **Export** → **All participants** (one column per d
 
 **Export → QR email history** lists every QR email that was sent or failed, when, and from which address.
 
+## Moving everything to Render (or another computer)
+
+1. On the laptop: **Participants → ⋯ → Download full backup**.
+2. On the other copy: **Participants → ⋯ → Restore from backup**, and choose that file. Everyone keeps the same QR code.
+
+Use one copy for check-in at a time: they don't share check-ins. On Render, add a persistent disk mounted at `/var/data` and set
+`DB_FILE=/var/data/checkin.db`, otherwise everything is erased at each restart. The backup holds names and emails: never commit or share it.
+
 ## Settings (`.env`)
 
 | Setting | What it does | Default |

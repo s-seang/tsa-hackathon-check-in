@@ -25,6 +25,8 @@ const { setEnvValues } = require('./lib/envfile');
 
 // Render (render.com) sets RENDER=true and RENDER_EXTERNAL_HOSTNAME automatically.
 const ON_RENDER = Boolean(process.env.RENDER);
+// Render's clock is UTC. Use the event's time zone for "today" and the times in exports.
+if (ON_RENDER && !process.env.TZ) process.env.TZ = 'Asia/Phnom_Penh';
 const PORT = Number(process.env.PORT || 3000);
 // Only this computer can open the app by default. Set HOST=0.0.0.0 to allow other devices.
 // On Render the app must listen on all interfaces so Render's router can reach it.
@@ -59,7 +61,7 @@ app.use('/api', security.apiRateLimit, security.csrfCheck);
 // Only the CSV import may send a big body (up to 10 MB); everything else is limited to 100 KB.
 const bigJson = express.json({ limit: '10mb' });
 const smallJson = express.json({ limit: '100kb' });
-app.use('/api', (req, res, next) => (req.path === '/participants/import' ? bigJson : smallJson)(req, res, next));
+app.use('/api', (req, res, next) => (['/participants/import', '/restore'].includes(req.path) ? bigJson : smallJson)(req, res, next));
 
 // Small helper: send a JSON error with an HTTP status.
 const fail = (res, status, message) => res.status(status).json({ error: message });
@@ -183,6 +185,8 @@ app.get('/api/config', (req, res) => {
     gmailUser: process.env.GMAIL_USER || null,
     fromName: process.env.FROM_NAME || '',
     canEditEmailSettings: isLocal(req),
+    // On Render without a persistent disk, everything is erased at each restart.
+    temporaryStorage: ON_RENDER && !process.env.DB_FILE,
   });
 });
 
@@ -272,6 +276,34 @@ app.post('/api/participants', (req, res) => {
   res.status(201).json(store.view(p));
 });
 
+// Edit one person. Body: { name, email, extra: { "Team Name": "...", ... } }. Their QR code stays the same.
+app.put('/api/participants/:id', (req, res) => {
+  if (mailer.job.running) return fail(res, 409, 'Emails are being sent right now. Wait or stop the send first.');
+  const p = store.findById(req.params.id);
+  if (!p) return fail(res, 404, 'Participant not found.');
+  const name = field(req.body, 'name');
+  const email = field(req.body, 'email');
+  if (!name) return fail(res, 400, 'Name is required.');
+  if (name.length > LIMITS.name) return fail(res, 400, `Name is too long (max ${LIMITS.name} characters).`);
+  if (email.length > LIMITS.email || !EMAIL_RE.test(email)) return fail(res, 400, 'Please enter a valid email address.');
+  const other = store.findByEmail(email);
+  if (other && other !== p) return fail(res, 409, `${email} already belongs to ${other.name}.`);
+
+  // Only the columns this person already has, plus team and member number, can be changed.
+  const sent = req.body.extra && typeof req.body.extra === 'object' ? req.body.extra : {};
+  const extra = { ...(p.extra || {}) };
+  for (const key of new Set([...Object.keys(extra), 'Team Name', 'Member #'])) {
+    if (!Object.hasOwn(sent, key)) continue;
+    const value = String(sent[key] ?? '').trim();
+    if (value.length > 5000) return fail(res, 400, `${key} is too long.`);
+    extra[key] = value;
+  }
+  const wasSent = p.qr_sent;
+  store.update(p, { name, email, extra });
+  audit(req, 'edit_participant', { id: p.id });
+  res.json({ ...store.view(p), needsNewEmail: wasSent && !p.qr_sent });
+});
+
 // Deleting everything needs "DELETE" typed in the confirm box, not just a click.
 app.delete('/api/participants', (req, res) => {
   if (field(req.body, 'confirm') !== 'DELETE') return fail(res, 400, 'Type DELETE to confirm.');
@@ -304,6 +336,29 @@ app.get('/api/participants/:id/card.png', wrap(async (req, res) => {
   if (!p) return fail(res, 404, 'Participant not found.');
   res.type('png').send(await badgePng(p));
 }));
+
+// ---------------- Full backup and restore ----------------
+// Moves everything (same IDs, so the same QR codes) from one copy of the app to another, e.g. laptop → Render.
+
+app.get('/api/backup.json', (req, res) => {
+  audit(req, 'backup_download', { count: store.all().length });
+  res.setHeader('Content-Disposition', `attachment; filename="checkin-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.json(store.backup());
+});
+
+// Replaces the whole list. If there already are participants, "REPLACE" must be typed to confirm.
+app.post('/api/restore', (req, res) => {
+  if (mailer.job.running) return fail(res, 409, 'Emails are being sent right now. Wait or stop the send first.');
+  if (store.all().length && field(req.body, 'confirm') !== 'REPLACE') return fail(res, 400, 'Type REPLACE to confirm.');
+  let result;
+  try {
+    result = store.restore(req.body.backup);
+  } catch (err) {
+    return fail(res, 400, err.message);
+  }
+  audit(req, 'backup_restore', result);
+  res.json(result);
+});
 
 // ---------------- Function 2: Check-in ----------------
 

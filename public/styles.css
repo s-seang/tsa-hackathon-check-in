@@ -656,3 +656,18 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 .c-insert-hint.warn { color: var(--amber); }
 .tag-unsent { background: var(--amber-bg); color: #8a5200; }
 .table .tag { white-space: nowrap; }
+
+/* Pencil icon button (participants table) */
+.edit-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-left: 6px;
+  border-radius: 9px; border: 1px solid transparent; background: transparent; cursor: pointer; color: #55555c; vertical-align: middle;
+}
+.edit-btn::before {
+  content: ''; width: 16px; height: 16px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9l-4-4L4 16zM13 7l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9l-4-4L4 16zM13 7l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.edit-btn:hover { background: var(--soft); border-color: #e3e3e8; color: var(--text); }
+.edit-hint { margin: 6px 0 0; }
+.edit-error { color: var(--red); margin: 12px 0 0; }
+.edit-error:empty { display: none; }

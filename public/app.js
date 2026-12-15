@@ -489,7 +489,7 @@ function renderParticipants() {
           ? `<span class="tag tag-green" title="Sent ${fmtDay(p.qr_sent_at)} ${fmtHour(p.qr_sent_at)}">Sent</span>`
           : `<span class="tag tag-unsent" title="${escapeHtml(p.qr_error || '')}">Not sent</span>`}</td>
         <td>${p.checked_in ? '<span class="status status-present">Present</span>' : '<span class="status status-absent">Absent</span>'}</td>
-        <td class="end"><button class="mark-btn" data-checkin="${id}" title="Add a check-in now">Check in</button><button class="trash-btn" data-del="${escapeHtml(p.id)}" title="Delete ${escapeHtml(p.name)}" aria-label="Delete ${escapeHtml(p.name)}"></button></td>
+        <td class="end"><button class="mark-btn" data-checkin="${id}" title="Add a check-in now">Check in</button><button class="edit-btn" data-edit="${id}" title="Edit ${escapeHtml(p.name)}" aria-label="Edit ${escapeHtml(p.name)}"></button><button class="trash-btn" data-del="${escapeHtml(p.id)}" title="Delete ${escapeHtml(p.name)}" aria-label="Delete ${escapeHtml(p.name)}"></button></td>
       </tr>`;
     })
     .join('');
@@ -557,6 +557,7 @@ $('#p-rows').addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.qr) return openQr(b.dataset.qr);
+  if (b.dataset.edit) return openEdit(b.dataset.edit);
   if (b.dataset.del) return deleteOne(b.dataset.del);
   if (b.dataset.history) return openHistory(b.dataset.history);
   if (b.dataset.checkin) manualCheckin(b.dataset.checkin);
@@ -670,6 +671,47 @@ function openQr(id) {
 $$('dialog').forEach((d) => d.addEventListener('click', (e) => { if (e.target === d) d.close('cancel'); }));
 
 // Add participant
+// ---- Edit one person (pencil button) ----
+
+let editingId = null;
+function openEdit(id) {
+  const p = participants.find((x) => x.id === id);
+  if (!p) return;
+  editingId = id;
+  $('#edit-name').value = p.name;
+  $('#edit-email').value = p.email;
+  $('#edit-error').textContent = '';
+  // Team and member number for everyone, plus any other column this person has.
+  const extra = p.extra || {};
+  const keys = Object.keys(extra);
+  const missing = [!keys.some((k) => /team/i.test(k)) && 'Team Name', !keys.includes('Member #') && 'Member #'].filter(Boolean);
+  $('#edit-extra').innerHTML = [...keys, ...missing]
+    .map((k, i) => `<label class="field-label" for="edit-x${i}">${escapeHtml(k)}</label>
+      <input class="input" id="edit-x${i}" data-key="${escapeHtml(k)}" value="${escapeHtml(extra[k] ?? '')}" maxlength="5000" autocomplete="off">`)
+    .join('');
+  $('#edit-dialog').showModal();
+  $('#edit-name').focus();
+}
+$('#edit-cancel').addEventListener('click', () => $('#edit-dialog').close());
+$('#edit-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const extra = Object.fromEntries([...$$('#edit-extra input')].map((i) => [i.dataset.key, i.value]));
+  $('#edit-save').disabled = true;
+  try {
+    const p = await api(`/api/participants/${editingId}`, {
+      method: 'PUT', body: { name: $('#edit-name').value, email: $('#edit-email').value, extra },
+    });
+    $('#edit-dialog').close();
+    toast(p.needsNewEmail ? `Saved ${p.name}. New email address: send their QR code again` : `Saved ${p.name}`);
+    await loadParticipants();
+    refreshStats();
+  } catch (err) {
+    $('#edit-error').textContent = err.message;
+  } finally {
+    $('#edit-save').disabled = false;
+  }
+});
+
 $('#btn-add').addEventListener('click', () => {
   $('#add-form').reset();
   $('#add-dialog').showModal();
@@ -684,6 +726,42 @@ $('#add-form').addEventListener('submit', async (e) => {
     toast(`Added ${p.name}`);
     loadParticipants();
     refreshStats();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// ---- Restore a full backup (e.g. from the laptop to the online copy) ----
+
+$('#restore-backup').addEventListener('click', () => $('#backup-file').click());
+$('#backup-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ''; // allow choosing the same file again
+  if (!file) return;
+  let backup;
+  try {
+    backup = JSON.parse(await file.text());
+  } catch {
+    return toast('This is not a backup file from this app', true);
+  }
+  await loadParticipants();
+  const n = Array.isArray(backup?.participants) ? backup.participants.length : 0;
+  const has = participants.length;
+  const ok = await confirmDialog({
+    title: `Restore ${n} participants?`,
+    html: has
+      ? `This <b>replaces</b> the ${has} participants and all check-ins in this copy of the app. <b>This cannot be undone.</b>`
+      : 'Everyone is added with the same QR code they have in the backup.',
+    okText: has ? 'Replace everything' : 'Restore',
+    danger: has > 0,
+    requireText: has ? 'REPLACE' : null,
+  });
+  if (!ok) return;
+  try {
+    const r = await api('/api/restore', { method: 'POST', body: { backup, confirm: has ? 'REPLACE' : '' } });
+    draftDirty = false; // don't save this page's old email draft over the restored one
+    toast(`Restored ${r.participants} participants`);
+    setTimeout(() => location.reload(), 900);
   } catch (err) {
     toast(err.message, true);
   }
@@ -1458,6 +1536,7 @@ async function init() {
   }
   $('#event-name').textContent = config.eventName || 'Event Check-in';
   document.title = config.eventName || 'Event Check-in';
+  $('#temp-storage').classList.toggle('hidden', !config.temporaryStorage);
 
   // Restore the email draft. Drafts used to be kept in this browser; the first time, move it to the database.
   try {

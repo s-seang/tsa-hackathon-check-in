@@ -609,3 +609,58 @@ test('email draft, email history, last send and activity are in the database aft
   assert.equal(mailer.job.running, false);
   assert.match(mailer.job.abortReason, /restarted/);
 });
+
+test('editing a participant changes their details but not their QR code', async () => {
+  const store = require('../lib/store');
+  const put = (id, body) => fetch(`${base}/api/participants/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const p = store.add({ name: 'Bunleng Peng', email: 'edit@example.com', extra: { 'Team Name': 'Old', 'Member #': '1' } });
+  store.add({ name: 'Other Person', email: 'taken@example.com' });
+  p.qr_sent = true;
+  p.qr_sent_at = new Date().toISOString();
+  p.checkins.push(new Date().toISOString());
+  store.save();
+
+  const r = await (await put(p.id, { name: 'Bunleng PENG', email: 'edit@example.com', extra: { 'Team Name': 'New', Hacked: 'x' } })).json();
+  assert.equal(r.name, 'PENG Bunleng');
+  assert.deepEqual(r.extra, { 'Team Name': 'New', 'Member #': '1' }, 'unknown columns are ignored, others stay');
+  assert.deepEqual([r.id, r.qr_sent, r.checkins.length, r.needsNewEmail], [p.id, true, 1, false]);
+
+  assert.equal((await put(p.id, { name: 'X Y', email: 'TAKEN@example.com' })).status, 409);
+  assert.equal((await put(p.id, { name: '', email: 'edit@example.com' })).status, 400);
+  assert.equal((await put('0000000000', { name: 'X Y', email: 'x@example.com' })).status, 404);
+
+  const moved = await (await put(p.id, { name: 'Bunleng PENG', email: 'new.edit@example.com' })).json();
+  assert.deepEqual([moved.qr_sent, moved.needsNewEmail], [false, true]);
+  store.load();
+  const saved = store.findById(p.id);
+  assert.deepEqual([saved.name, saved.email, saved.extra['Team Name'], saved.checkins.length], ['PENG Bunleng', 'new.edit@example.com', 'New', 1]);
+});
+
+test('a full backup can be restored with the same QR codes, and a bad file changes nothing', async () => {
+  const store = require('../lib/store');
+  const p = store.add({ name: 'Backup Person', email: 'backup@example.com', extra: { 'Team Name': 'T' } });
+  p.checkins.push('2026-12-19T01:00:00.000Z');
+  p.qr_sent = true;
+  store.save();
+  assert.equal((await fetch(base + '/api/backup.json', { anonymous: true })).status, 401);
+  const backup = await (await get('/api/backup.json')).json();
+  assert.ok(!JSON.stringify(backup).includes('scrypt$'), 'no login details in the backup');
+  const before = JSON.stringify(store.all());
+
+  assert.equal((await post('/api/restore', { backup })).status, 400, 'needs REPLACE when there already are people');
+  const twice = { ...backup, participants: [...backup.participants, backup.participants[0]] };
+  for (const bad of [{}, { ...backup, participants: [] }, twice, { ...backup, participants: [{ ...p, id: 'x' }] }]) {
+    assert.equal((await post('/api/restore', { backup: bad, confirm: 'REPLACE' })).status, 400);
+  }
+  assert.equal(JSON.stringify(store.all()), before);
+
+  // The other copy has someone with the same email but another QR code: the backup wins.
+  store.removeAll();
+  store.add({ name: 'Wrong Code', email: 'backup@example.com' });
+  store.save();
+  const r = await (await post('/api/restore', { backup, confirm: 'REPLACE' })).json();
+  assert.equal(r.participants, backup.participants.length);
+  store.load();
+  assert.equal(JSON.stringify(store.all()), before, 'identical after a restart too');
+  assert.equal(store.findById(p.id).checkins.length, 1);
+});
