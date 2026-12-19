@@ -33,6 +33,7 @@
     <div class="side-stat"><span class="dot dot-green"></span>Present<b id="side-checked">0</b></div>
     <div class="side-stat"><span class="dot dot-blue"></span>QR sent<b id="side-sent">0</b></div>
     <div class="side-stat"><span class="dot dot-gray"></span>Participants<b id="side-total">0</b></div>
+    <div class="side-safe" id="side-safe"></div>
 
     <div class="side-user">
       <div class="side-me"><span class="avatar" id="me-initial">?</span><div><b id="me-name">…</b><span>Admin</span></div></div>
@@ -56,11 +57,11 @@
       <div class="topbar-right">Present <b id="top-checked">0</b> / <span id="top-total">0</span></div>
     </header>
 
+    <div class="danger-banner hidden" id="temp-storage" role="alert">⚠ <b>Check-ins here are NOT saved permanently.</b> They are erased whenever this server restarts or sleeps. Use the laptop for check-in.</div>
     <div class="content">
 
       <!-- ===== Home ===== -->
       <section class="page" id="page-home">
-        <div class="notice hidden" id="temp-storage">⚠ <b>Data on this website is temporary.</b> Check-ins and edits are erased every time the server restarts or goes to sleep. Add a persistent disk before using it at the event.</div>
         <div class="home-head">
           <div>
             <h1>Overview</h1>
@@ -135,6 +136,7 @@
               <button class="btn btn-light icon-only" id="btn-more" aria-label="More">⋯</button>
               <div class="menu" id="menu-more">
                 <a href="/api/backup.json" download><b>Download full backup</b><span>Everything, with the same QR codes</span></a>
+                <button id="device-checkins"><b>Check-ins saved on this device</b><span id="device-checkins-sub">A copy of every scan made here</span></button>
                 <button id="restore-backup"><b>Restore from backup</b><span>Replace this list with a backup file</span></button>
                 <button class="danger-item" id="delete-all"><b>Delete all participants</b></button>
               </div>
@@ -446,6 +448,11 @@
     <input class="input" id="add-name" name="name" required maxlength="200">
     <label class="field-label" for="add-email">Email</label>
     <input class="input" id="add-email" name="email" type="email" required maxlength="254">
+    <label class="field-label" for="add-team">Team name <span class="muted">(optional)</span></label>
+    <input class="input" id="add-team" name="team" maxlength="200" list="add-team-list" autocomplete="off">
+    <datalist id="add-team-list"></datalist>
+    <label class="field-label" for="add-member">Member # <span class="muted">(optional)</span></label>
+    <input class="input" id="add-member" name="member" maxlength="200" inputmode="numeric" autocomplete="off">
     <div class="actions right">
       <button class="btn btn-light" type="button" id="add-cancel">Cancel</button>
       <button class="btn">Add</button>

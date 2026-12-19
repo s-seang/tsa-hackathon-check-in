@@ -22,6 +22,8 @@ const { audit } = require('./lib/audit');
 const auth = require('./lib/auth');
 const { parseParticipantsCsv, participantsToCsv, attendanceToCsv, emailLogToCsv, EMAIL_RE } = require('./lib/csv');
 const { setEnvValues } = require('./lib/envfile');
+const backups = require('./lib/backups');
+const cloud = require('./lib/cloud');
 
 // Render (render.com) sets RENDER=true and RENDER_EXTERNAL_HOSTNAME automatically.
 const ON_RENDER = Boolean(process.env.RENDER);
@@ -30,6 +32,11 @@ if (ON_RENDER && !process.env.TZ) process.env.TZ = 'Asia/Phnom_Penh';
 // A backup file to start from when the list is empty (a "Secret File" on Render).
 const SEED_FILE = process.env.SEED_FILE || (ON_RENDER ? '/etc/secrets/checkin-backup.json' : '');
 const PORT = Number(process.env.PORT || 3000);
+// On Render without a persistent disk, files are erased at each restart. Safe only if a Postgres copy
+// (DATABASE_URL) is working. Shown as a red warning everywhere when not safe.
+const temporaryStorage = () => (ON_RENDER && !process.env.DB_FILE && !cloud.ok()) || (cloud.enabled() && !cloud.ok());
+// Time of the latest safe copy, for the sidebar.
+const lastBackup = () => (cloud.enabled() ? cloud.lastSave() : backups.lastBackup());
 // Only this computer can open the app by default. Set HOST=0.0.0.0 to allow other devices.
 // On Render the app must listen on all interfaces so Render's router can reach it.
 const HOST = process.env.HOST || (ON_RENDER ? '0.0.0.0' : '127.0.0.1');
@@ -45,13 +52,6 @@ const LIMITS = { name: 200, email: 254, subject: 300, body: 20000, code: 100, ro
 try {
   store.load();
   mailer.restoreJob(store.lastSend());
-  // A problem with the seed file must not stop the app; it then just starts with an empty list.
-  try {
-    const seeded = store.seedIfEmpty(SEED_FILE);
-    if (seeded) console.log(`  Loaded ${seeded.participants} participants from ${SEED_FILE}`);
-  } catch (err) {
-    console.error(`  Could not load participants from ${SEED_FILE}: ${err.message}`);
-  }
 } catch (err) {
   console.error(`\n  Cannot start: ${err.message}\n`);
   process.exit(1);
@@ -100,7 +100,7 @@ function sessionUser(req) {
 }
 
 app.get('/api/auth/status', (req, res) => {
-  res.json({ accountExists: accountExists(), user: sessionUser(req), canCreateAccount: isLocal(req) });
+  res.json({ accountExists: accountExists(), user: sessionUser(req), canCreateAccount: isLocal(req), temporaryStorage: temporaryStorage() });
 });
 
 // First visit: create the admin account. Only from the laptop running the app,
@@ -137,6 +137,7 @@ app.post('/api/auth/login', (req, res) => {
   auth.clearFails(req.ip);
   auth.setSessionCookie(req, res, auth.makeToken(sessionSecret(), process.env.ADMIN_USER, process.env.ADMIN_PASSWORD_HASH));
   audit(req, 'login', { user: process.env.ADMIN_USER });
+  backups.backupNow('login');
   res.json({ ok: true, user: process.env.ADMIN_USER });
 });
 
@@ -195,7 +196,7 @@ app.get('/api/config', (req, res) => {
     fromName: process.env.FROM_NAME || '',
     canEditEmailSettings: isLocal(req),
     // On Render without a persistent disk, everything is erased at each restart.
-    temporaryStorage: ON_RENDER && !process.env.DB_FILE,
+    temporaryStorage: temporaryStorage(),
   });
 });
 
@@ -210,7 +211,7 @@ function isLocal(req) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 }
 
-app.get('/api/stats', (req, res) => res.json(store.stats()));
+app.get('/api/stats', (req, res) => res.json({ ...store.stats(), lastBackup: lastBackup(), temporaryStorage: temporaryStorage() }));
 
 // ---------------- Function 1: Participants & CSV import ----------------
 
@@ -279,7 +280,14 @@ app.post('/api/participants', (req, res) => {
   if (name.length > LIMITS.name) return fail(res, 400, `Name is too long (max ${LIMITS.name} characters).`);
   if (email.length > LIMITS.email || !EMAIL_RE.test(email)) return fail(res, 400, 'Please enter a valid email address.');
   if (store.findByEmail(email)) return fail(res, 409, `${email} is already in the list.`);
-  const p = store.add({ name, email });
+  // Optional: team and member number, saved the same way as from the CSV.
+  const extra = {};
+  for (const [key, from] of [['Team Name', 'team'], ['Member #', 'member']]) {
+    const value = field(req.body, from);
+    if (value.length > 200) return fail(res, 400, `${key} is too long (max 200 characters).`);
+    if (value) extra[key] = value;
+  }
+  const p = store.add({ name, email, extra });
   store.save();
   audit(req, 'add_participant', { id: p.id });
   res.status(201).json(store.view(p));
@@ -345,6 +353,16 @@ app.get('/api/participants/:id/card.png', wrap(async (req, res) => {
   if (!p) return fail(res, 404, 'Participant not found.');
   res.type('png').send(await badgePng(p));
 }));
+
+// Put back check-ins that a scanning device kept (see "Check-ins saved on this device"). Body: { items: [{ id, at }] }.
+app.post('/api/checkins/restore', (req, res) => {
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items.slice(0, 50000) : null;
+  if (!items) return fail(res, 400, 'No check-ins received.');
+  const r = store.addCheckins(items);
+  if (r.added) backups.backupNow('checkins-restored');
+  audit(req, 'checkins_restored', r);
+  res.json(r);
+});
 
 // ---------------- Full backup and restore ----------------
 // Moves everything (same IDs, so the same QR codes) from one copy of the app to another, e.g. laptop → Render.
@@ -646,7 +664,25 @@ app.use((err, req, res, next) => {
 
 // ---------------- Start the server ----------------
 
-function start() {
+async function start() {
+  // 1. Load from the Postgres copy (if DATABASE_URL is set). It is the real data on Render.
+  const c = await cloud.init();
+  if (c.loaded) console.log(`  Loaded ${c.loaded.participants} participants and ${c.loaded.checkins} check-ins from the database copy`);
+  if (c.error) console.error('  ⚠  The database copy is NOT working. Nothing will be saved there until the app restarts.');
+  // 2. Still empty? Start from the seed file. A problem with it must not stop the app.
+  try {
+    const seeded = store.seedIfEmpty(SEED_FILE);
+    if (seeded) console.log(`  Loaded ${seeded.participants} participants from ${SEED_FILE}`);
+  } catch (err) {
+    console.error(`  Could not load participants from ${SEED_FILE}: ${err.message}`);
+  }
+  // 3. Save to the database now, then every second when something changes.
+  if (c.enabled && !c.error) {
+    if (await cloud.flush()) console.log('  Database copy: on — every change is saved within a second.');
+    cloud.startAutoSave();
+  }
+  backups.backupNow('start');
+  backups.startAutoBackup();
   const tlsCert = process.env.TLS_CERT_FILE;
   const tlsKey = process.env.TLS_KEY_FILE;
   let server;
@@ -663,6 +699,8 @@ function start() {
     const shown = HOST === '127.0.0.1' || HOST === '0.0.0.0' ? 'localhost' : HOST;
     console.log(`\n  Event check-in is running →  ${proto}://${shown}:${PORT}\n`);
     console.log(`  Database: ${store.DB_FILE}`);
+    console.log(`  Backups:  ${backups.BACKUP_DIR} (at start, at every login, every 5 min when something changed)`);
+    if (temporaryStorage()) console.log('  ⚠  TEMPORARY STORAGE: check-ins are erased at every restart. Set DATABASE_URL (see README).');
     if (!accountExists()) console.log(`  Login: no account yet. Open ${proto}://localhost:${PORT} on this laptop to create one.`);
     if (!mailer.isConfigured()) {
       console.log(`  Email: not set up (missing ${mailer.missingSettings().join(', ')} in .env). Everything else works.`);
@@ -689,6 +727,6 @@ function start() {
 }
 
 // Only start listening when run directly (tests import `app` without starting it).
-if (require.main === module) start();
+if (require.main === module) start().catch((err) => { console.error(err); process.exit(1); });
 
 module.exports = app;

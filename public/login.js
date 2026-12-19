@@ -18,6 +18,7 @@ async function start() {
     $('#login-sub').textContent = 'Cannot reach the server. Is it still running (npm start)?';
     return;
   }
+  $('#login-temp').classList.toggle('hidden', !s.temporaryStorage);
   if (s.user) return location.replace('/'); // already logged in
 
   if (!s.accountExists) {

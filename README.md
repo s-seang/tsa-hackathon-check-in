@@ -119,10 +119,29 @@ On **Participants**, click **Export** → **All participants** (one column per d
 2. On the other copy: **Participants → ⋯ → Restore from backup**, and choose that file. Everyone keeps the same QR code.
 
 **Render free plan:** add the backup as a Secret File named `checkin-backup.json` (Environment → Secret Files). Whenever the app starts
-with an empty list, it loads the participants from that file. Check-ins made on Render are still erased at each restart.
+with an empty list, it loads the participants from that file.
 
-Use one copy for check-in at a time: they don't share check-ins. On Render, add a persistent disk mounted at `/var/data` and set
-`DB_FILE=/var/data/checkin.db`, otherwise everything is erased at each restart. The backup holds names and emails: never commit or share it.
+**Keeping check-ins on Render (free):** Render's free web service erases its files at every restart, sleep and deploy. Give it a free
+Render Postgres database and the app keeps a copy of everything there:
+
+1. Render dashboard → **New → Postgres** → Instance type **Free**, same region as the web service → **Create Database**.
+2. When it says *Available*, open it and copy the **Internal Database URL**.
+3. Web service → **Environment** → add `DATABASE_URL` = that URL → **Save, rebuild, and deploy**.
+
+At start-up the app loads everything from the database (first time: from the Secret File), then saves every change there within a
+second, plus a history copy every 5 minutes. The red banner goes away when it works. Free Render databases expire after 30 days.
+
+Use one copy for check-in at a time: they don't share check-ins. (Paid alternative: a persistent disk at `/var/data` with
+`DB_FILE=/var/data/checkin.db`.) The backup holds names and emails: never commit or share it.
+
+## Keeping the data safe
+
+- **Automatic backups** of the whole database go to `data/backups`: when the app starts, every time someone logs in, and every
+  5 minutes while things change. The newest 200 are kept. The sidebar shows **✓ Saved · backup 10:32**.
+  To go back to one: stop the app, copy it over `data/checkin.db`, start the app again.
+- **Every scanning device keeps a copy** of the check-ins it made. If the server ever loses them, open
+  **Participants → ⋯ → Check-ins saved on this device** on that device to put them back with their original times.
+- A **red banner** (also on the login page) means the data on that server is not permanent, e.g. Render's free plan.
 
 ## Settings (`.env`)
 

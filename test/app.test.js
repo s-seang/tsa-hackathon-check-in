@@ -707,3 +707,112 @@ test('"One person" sends only to that person, and to nobody if nobody is chosen'
     process.env.GMAIL_APP_PASSWORD = '';
   }
 });
+
+test('safety: automatic backups, and check-ins kept on a device can be put back', async () => {
+  const store = require('../lib/store');
+  const backups = require('../lib/backups');
+  const at = backups.backupNow('test');
+  assert.ok(at, 'a backup was made');
+  assert.ok(fs.readdirSync(backups.BACKUP_DIR).some((f) => f.endsWith('-test.db')));
+  assert.equal((await (await get('/api/stats')).json()).lastBackup, at);
+
+  const p = store.add({ name: 'Lost Checkin', email: 'lost.checkin@example.com' });
+  store.save();
+  const items = [{ id: p.id, at: '2026-12-19T01:30:00.000Z' }, { id: '0000000000', at: '2026-12-19T01:31:00.000Z' }, { id: p.id, at: '2099-01-01T00:00:00.000Z' }];
+  const r = await (await post('/api/checkins/restore', { items })).json();
+  assert.deepEqual(r, { added: 1, unknown: 1 }, 'future times and unknown people are not added');
+  assert.deepEqual((await (await post('/api/checkins/restore', { items })).json()).added, 0, 'sending twice adds nothing');
+  store.load();
+  assert.deepEqual(store.findById(p.id).checkins, ['2026-12-19T01:30:00.000Z']);
+  assert.equal((await post('/api/checkins/restore', {})).status, 400);
+});
+
+test('the Postgres copy: loads at start, saves every change, and never overwrites when it could not load', async () => {
+  const store = require('../lib/store');
+  const cloud = require('../lib/cloud');
+  // A pretend Postgres that understands the few queries cloud.js sends.
+  const fake = () => {
+    const db = { copy: null, history: 0, down: false };
+    return {
+      db,
+      async query(sql, params) {
+        if (db.down) throw new Error('connection refused');
+        if (sql.startsWith('CREATE')) return { rows: [] };
+        if (sql.startsWith('SELECT data FROM checkin_copy')) return { rows: db.copy ? [{ data: JSON.parse(db.copy) }] : [] };
+        if (sql.includes('INSERT INTO checkin_copy')) { db.copy = params[0]; return { rows: [] }; }
+        if (sql.startsWith('INSERT INTO checkin_history')) { db.history++; return { rows: [] }; }
+        if (sql.startsWith('DELETE FROM checkin_history')) return { rows: [] };
+        throw new Error(`unexpected query ${sql}`);
+      },
+    };
+  };
+  try {
+    // First start: empty database, the app's list (e.g. from the seed) is written there.
+    store.removeAll();
+    const p = store.add({ name: 'Cloud Person', email: 'cloud@example.com', extra: { 'Team Name': 'Sky' } });
+    store.save();
+    const pg = fake();
+    const first = await cloud.init({ client: pg });
+    assert.deepEqual([first.enabled, first.loaded, first.error], [true, null, undefined]);
+    assert.equal(await cloud.flush(), true);
+    assert.equal(JSON.parse(pg.db.copy).participants[0].id, p.id);
+    assert.ok(cloud.ok() && cloud.lastSave() && pg.db.history === 1);
+
+    // A check-in is copied; a flush with no change writes nothing new.
+    p.checkins.push('2026-12-19T02:00:00.000Z');
+    store.save();
+    await cloud.flush();
+    const saved = pg.db.copy;
+    assert.equal(JSON.parse(saved).participants[0].checkins.length, 1);
+    pg.db.copy = 'unchanged-marker';
+    await cloud.flush();
+    assert.equal(pg.db.copy, 'unchanged-marker', 'nothing changed, nothing written');
+    pg.db.copy = saved;
+
+    // "Restart" with the files erased (Render): everything comes back from the database.
+    cloud.reset();
+    store.removeAll();
+    const second = await cloud.init({ client: pg });
+    assert.deepEqual(second.loaded, { participants: 1, checkins: 1 });
+    assert.equal(store.findById(p.id).checkins[0], '2026-12-19T02:00:00.000Z');
+
+    // A write that fails shows as not safe, and is retried.
+    pg.db.down = true;
+    store.findById(p.id).checkins.push('2026-12-19T03:00:00.000Z');
+    store.save();
+    assert.equal(await cloud.flush(), false);
+    assert.equal(cloud.ok(), false);
+    pg.db.down = false;
+    assert.equal(await cloud.flush(), true);
+    assert.equal(JSON.parse(pg.db.copy).participants[0].checkins.length, 2);
+
+    // Start while the database is down: nothing is ever written, so the real copy can't be replaced.
+    cloud.reset();
+    store.removeAll();
+    pg.db.down = true;
+    const down = await cloud.init({ client: pg, attempts: 2, wait: 1 });
+    assert.ok(down.error);
+    pg.db.down = false;
+    store.add({ name: 'Seed Only', email: 'seed.only@example.com' });
+    store.save();
+    assert.equal(await cloud.flush(), false);
+    assert.equal(JSON.parse(pg.db.copy).participants[0].id, p.id, 'the database copy is untouched');
+    assert.equal(cloud.ok(), false);
+
+    assert.equal(cloud.needsSsl('postgresql://u:p@dpg-abc-a/db'), false, 'Render internal address');
+    assert.equal(cloud.needsSsl('postgresql://u:p@dpg-abc-a.singapore-postgres.render.com/db'), true);
+  } finally {
+    cloud.reset();
+  }
+});
+
+test('adding a person by hand can include their team and member number', async () => {
+  const store = require('../lib/store');
+  const r = await post('/api/participants', { name: 'Hand Added', email: 'hand.added@example.com', team: '  Team Hand ', member: '3' });
+  assert.equal(r.status, 201);
+  const p = store.findById((await r.json()).id);
+  assert.deepEqual(p.extra, { 'Team Name': 'Team Hand', 'Member #': '3' });
+  const plain = await (await post('/api/participants', { name: 'No Team', email: 'no.team@example.com' })).json();
+  assert.deepEqual(store.findById(plain.id).extra, {});
+  assert.equal((await post('/api/participants', { name: 'Long', email: 'long.team@example.com', team: 'x'.repeat(201) })).status, 400);
+});

@@ -146,6 +146,31 @@ const fmtLongDay = (d) => d.toLocaleDateString([], { weekday: 'long', day: 'nume
 const fromDayKey = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
 const localDayKey = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
+// ---- A copy of every check-in on this device ----
+// If the server ever loses its data (as Render's free plan does at a restart), these can be put back.
+const DEVICE_LOG = 'checkinLog';
+function deviceLog() {
+  try { return JSON.parse(localStorage.getItem(DEVICE_LOG) || '[]'); } catch { return []; }
+}
+function rememberCheckin(p) {
+  if (!p || !p.checked_in_at) return;
+  const log = deviceLog();
+  log.push({ id: p.id, name: p.name, at: p.checked_in_at });
+  try { localStorage.setItem(DEVICE_LOG, JSON.stringify(log.slice(-20000))); } catch { /* storage full: the server copy still counts */ }
+}
+function forgetCheckin(id, at) {
+  try { localStorage.setItem(DEVICE_LOG, JSON.stringify(deviceLog().filter((c) => !(c.id === id && c.at === at)))); } catch { /* fine */ }
+}
+
+/** "Saved" status in the sidebar: is everything safe, and when was the last automatic backup? */
+function renderSafety(s) {
+  $('#temp-storage').classList.toggle('hidden', !s.temporaryStorage);
+  $('#side-safe').className = `side-safe ${s.temporaryStorage ? 'bad' : 'ok'}`;
+  $('#side-safe').textContent = s.temporaryStorage
+    ? '⚠ Not saved permanently'
+    : `✓ Saved${s.lastBackup ? ` · backup ${fmtHour(s.lastBackup)}` : ''}`;
+}
+
 async function refreshStats() {
   let s;
   try {
@@ -155,6 +180,7 @@ async function refreshStats() {
   }
   const set = (id, v) => ($(id).textContent = v);
   const pct = s.total ? Math.round((s.checkedIn / s.total) * 100) : 0;
+  renderSafety(s);
   set('#side-checked', s.checkedIn); set('#side-sent', s.qrSent); set('#side-total', s.total);
   set('#top-checked', s.checkedIn); set('#top-total', s.total);
   set('#scan-present', s.checkedIn); set('#scan-total', s.total);
@@ -320,6 +346,7 @@ async function checkIn(code) {
     const r = await api('/api/checkin', { method: 'POST', body: { code } });
     const p = r.participant;
     if (r.status === 'checked_in') {
+      rememberCheckin(p);
       const n = r.numberToday;
       showResult('ok', '✓', n === 1 ? 'Welcome' : 'Welcome back', p.name,
         `Check-in #${n} today · ${fmtHour(p.checked_in_at)}${p.days_attended > 1 ? ` · day ${p.days_attended}` : ''}`);
@@ -568,7 +595,7 @@ async function manualCheckin(id) {
   try {
     const r = await api('/api/checkin', { method: 'POST', body: { code: id } });
     const p = r.participant;
-    if (r.status === 'checked_in') toast(`${p.name}: check-in #${r.numberToday} today`);
+    if (r.status === 'checked_in') { rememberCheckin(p); toast(`${p.name}: check-in #${r.numberToday} today`); }
     else toast(`${p.name} was checked in ${r.secondsAgo} sec ago`, true);
     await loadParticipants();
     refreshStats();
@@ -627,6 +654,7 @@ $('#hist-body').addEventListener('click', async (e) => {
   const id = $('#hist-dialog').dataset.id;
   try {
     await api(`/api/participants/${encodeURIComponent(id)}/checkins`, { method: 'DELETE', body: { at: b.dataset.at } });
+    forgetCheckin(id, b.dataset.at); // removed on purpose: don't offer to put it back
     toast('Check-in removed');
     await loadParticipants();
     refreshStats();
@@ -714,6 +742,9 @@ $('#edit-form').addEventListener('submit', async (e) => {
 
 $('#btn-add').addEventListener('click', () => {
   $('#add-form').reset();
+  // Suggest the teams already in the list, so the name is spelled the same and the team filter groups them.
+  const teams = [...new Set(participants.map((p) => teamOf(p).trim()).filter(Boolean))].sort(byText);
+  $('#add-team-list').replaceChildren(...teams.map((t) => Object.assign(document.createElement('option'), { value: t })));
   $('#add-dialog').showModal();
   $('#add-name').focus();
 });
@@ -721,7 +752,9 @@ $('#add-cancel').addEventListener('click', () => $('#add-dialog').close());
 $('#add-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const p = await api('/api/participants', { method: 'POST', body: { name: $('#add-name').value, email: $('#add-email').value } });
+    const p = await api('/api/participants', { method: 'POST', body: {
+      name: $('#add-name').value, email: $('#add-email').value, team: $('#add-team').value, member: $('#add-member').value,
+    } });
     $('#add-dialog').close();
     toast(`Added ${p.name}`);
     loadParticipants();
@@ -762,6 +795,37 @@ $('#backup-file').addEventListener('change', async (e) => {
     draftDirty = false; // don't save this page's old email draft over the restored one
     toast(`Restored ${r.participants} participants`);
     setTimeout(() => location.reload(), 900);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// ---- Put back check-ins this device remembers but the server doesn't have ----
+
+$('#device-checkins').addEventListener('click', async () => {
+  await loadParticipants();
+  const log = deviceLog();
+  const saved = new Set(participants.flatMap((p) => p.checkins.map((at) => `${p.id}|${at}`)));
+  const missing = log.filter((c) => !saved.has(`${c.id}|${c.at}`));
+  if (!log.length) {
+    return confirmDialog({ title: 'No check-ins on this device yet', html: 'Every scan made on this device is kept here as a copy.', okText: 'OK' });
+  }
+  if (!missing.length) {
+    return confirmDialog({ title: 'All safe ✓', html: `All ${log.length} check-ins made on this device are saved on the server.`, okText: 'OK' });
+  }
+  const names = [...new Set(missing.map((c) => c.name))];
+  const ok = await confirmDialog({
+    title: `Put back ${plural(missing.length, 'check-in')}?`,
+    html: `This device has ${plural(missing.length, 'check-in')} the server doesn't have, for example after a restart. They are added with their original times.
+      <ul class="confirm-list">${names.slice(0, 8).map((n) => `<li><span>${escapeHtml(n)}</span></li>`).join('')}${names.length > 8 ? `<li><span>…and ${names.length - 8} more</span></li>` : ''}</ul>`,
+    okText: `Put back ${plural(missing.length, 'check-in')}`,
+  });
+  if (!ok) return;
+  try {
+    const r = await api('/api/checkins/restore', { method: 'POST', body: { items: missing.map(({ id, at }) => ({ id, at })) } });
+    toast(`Put back ${plural(r.added, 'check-in')}${r.unknown ? ` · ${r.unknown} for people no longer in the list` : ''}`);
+    await loadParticipants();
+    refreshStats();
   } catch (err) {
     toast(err.message, true);
   }
@@ -1576,7 +1640,7 @@ async function init() {
   }
   $('#event-name').textContent = config.eventName || 'Event Check-in';
   document.title = config.eventName || 'Event Check-in';
-  $('#temp-storage').classList.toggle('hidden', !config.temporaryStorage);
+  renderSafety(config);
 
   // Restore the email draft. Drafts used to be kept in this browser; the first time, move it to the database.
   try {

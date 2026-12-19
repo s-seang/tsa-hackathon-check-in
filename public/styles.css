@@ -671,3 +671,11 @@ h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; }
 .edit-hint { margin: 6px 0 0; }
 .edit-error { color: var(--red); margin: 12px 0 0; }
 .edit-error:empty { display: none; }
+
+/* Is the data safe? */
+.danger-banner { background: var(--red); color: #fff; padding: 10px 20px; font-size: 14px; line-height: 1.5; }
+.danger-banner b { font-weight: 600; }
+.side-safe { margin: 10px 12px 0; padding: 8px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.4; }
+.side-safe:empty { display: none; }
+.side-safe.ok { background: var(--green-bg); color: #13704a; }
+.side-safe.bad { background: var(--red-bg); color: #8a1c1e; font-weight: 500; }
